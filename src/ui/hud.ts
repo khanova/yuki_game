@@ -1,0 +1,317 @@
+export type GraphicsPreset = 'ultra' | 'high' | 'balanced';
+
+export interface HudCallbacks {
+  onStartGame: () => void;
+  onOpenChat: () => void;
+  onInteractSeal: () => void;
+  onToggleMute: () => boolean;
+  onMusicVolume: (v: number) => void;
+  onSfxVolume: (v: number) => void;
+  onSensitivity: (v: number) => void;
+  onInvertY: (v: boolean) => void;
+  onGraphicsPreset: (preset: GraphicsPreset) => void;
+  onModalToggle: (open: boolean) => void;
+}
+
+export class GameHUD {
+  private root: HTMLElement;
+  private titleOverlay!: HTMLElement;
+  private diveBtn!: HTMLButtonElement;
+  private hudLayer!: HTMLElement;
+  private depthEl!: HTMLElement;
+  private speedEl!: HTMLElement;
+  private muteBtn!: HTMLButtonElement;
+  private staminaWrap!: HTMLElement;
+  private staminaFg!: SVGCircleElement;
+  private modalEl!: HTMLElement;
+  private gpuBadgeEl!: HTMLElement;
+
+  private zenHidden = false;
+  private modalOpen = false;
+  private chatActive = false;
+  private controlsBar!: HTMLElement;
+  private interactPromptBtn!: HTMLButtonElement;
+  private interactPromptLabel!: HTMLElement;
+  private echoToastEl!: HTMLElement;
+  private echoToastTimer: number | null = null;
+  private nearbySealAvailable = false;
+  private callbacks: HudCallbacks;
+
+  constructor(root: HTMLElement, callbacks: HudCallbacks) {
+    this.root = root;
+    this.callbacks = callbacks;
+    this.buildDOM();
+  }
+
+  private buildDOM(): void {
+    this.root.innerHTML = `
+      <div class="title-overlay" id="title-overlay">
+        <div class="title-card">
+          <div class="title-kicker">Anime Ocean Sanctuary</div>
+          <h1 class="title-main">Yuki the Seal</h1>
+          <p class="title-sub">
+            Swim freely between sunlit coral shallows, palm-fringed Japanese shrine islands,
+            sunken stone terraces, and a glowing deep-sea trench alongside playful marine life.
+          </p>
+          <button class="dive-btn" id="dive-btn" disabled>Loading Ocean...</button>
+          <div class="title-hint-row">
+            <span><span class="keycap">WASD</span>Swim</span>
+            <span><span class="keycap">Space</span>Ascend &amp; Breach</span>
+            <span><span class="keycap">C</span>Dive</span>
+            <span><span class="keycap">Shift</span>Hydro-Dash</span>
+            <span><span class="keycap">F</span>Seal Bark</span>
+            <span><span class="keycap">R</span>Barrel Roll</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="hud-layer" id="hud-layer" style="display:none">
+        <div class="hud-top-left">
+          <div class="pill-badge">
+            <span>🌊</span>
+            <span class="depth-val" id="depth-val">4.4m</span>
+            <span style="opacity:0.35">|</span>
+            <span class="speed-val" id="speed-val">0.0 kt</span>
+          </div>
+        </div>
+
+        <div class="hud-top-right">
+          <button class="chat-open-pill" id="chat-open-btn" title="Talk to Yuki (T)">
+            <span>💬</span>
+            <span>Chat with Yuki</span>
+            <span class="pill-key">T</span>
+          </button>
+          <button class="icon-btn" id="mute-btn" title="Toggle Audio (M)">🔊</button>
+          <button class="icon-btn" id="settings-btn" title="Settings (Esc)">⚙️</button>
+        </div>
+
+        <div class="stamina-wrap" id="stamina-wrap">
+          <svg viewBox="0 0 60 60">
+            <circle class="stamina-bg" cx="30" cy="30" r="23"></circle>
+            <circle class="stamina-fg" id="stamina-fg" cx="30" cy="30" r="23" stroke-dasharray="144.51" stroke-dashoffset="0"></circle>
+          </svg>
+        </div>
+
+        <div class="seal-echo-toast" id="seal-echo-toast" aria-live="polite"></div>
+
+        <button class="seal-interact-prompt" id="seal-interact-prompt" type="button" aria-hidden="true">
+          <span class="pill-key">E</span>
+          <span id="seal-interact-label">Talk to Otto (Seehund)</span>
+        </button>
+
+        <div class="controls-bar" id="controls-bar">
+          <span><span class="keycap">WASD</span>Swim</span>
+          <span><span class="keycap">Mouse</span>Orbit</span>
+          <span><span class="keycap">Space / C</span>Up / Down</span>
+          <span><span class="keycap">Shift</span>Dash</span>
+          <span><span class="keycap">F</span>Bark</span>
+          <span><span class="keycap">T</span>Chat</span>
+          <span><span class="keycap">H</span>Zen HUD</span>
+        </div>
+      </div>
+
+      <div class="modal-backdrop" id="modal-backdrop">
+        <div class="modal-panel">
+          <div class="modal-header">
+            <h2 class="modal-title">Settings</h2>
+            <button class="close-btn" id="close-modal-btn">Resume Swimming</button>
+          </div>
+
+          <div class="section-label">Audio &amp; Controls</div>
+          <div class="setting-row">
+            <span>Ocean Lofi Music Volume</span>
+            <input type="range" id="music-slider" min="0" max="1" step="0.02" value="0.62" />
+          </div>
+          <div class="setting-row">
+            <span>Ocean &amp; Seal SFX Volume</span>
+            <input type="range" id="sfx-slider" min="0" max="1" step="0.02" value="0.78" />
+          </div>
+          <div class="setting-row">
+            <span>Camera Sensitivity</span>
+            <input type="range" id="sens-slider" min="0.3" max="2.2" step="0.1" value="1.0" />
+          </div>
+          <div class="setting-row">
+            <span>Invert Camera Y-Axis</span>
+            <input type="checkbox" id="invert-y-check" />
+          </div>
+
+          <div class="section-label">Graphics &amp; GPU</div>
+          <div class="setting-row">
+            <span>Quality Preset</span>
+            <div class="preset-group">
+              <button class="preset-btn active" data-preset="ultra">Ultra (GB10)</button>
+              <button class="preset-btn" data-preset="high">High</button>
+              <button class="preset-btn" data-preset="balanced">Balanced</button>
+            </div>
+          </div>
+          <div class="setting-row" style="border-bottom:none; opacity:0.82; font-size:12.5px">
+            <span>Active WebGL GPU</span>
+            <span id="gpu-badge" style="color:var(--aqua-accent); font-weight:700">Detecting...</span>
+          </div>
+        </div>
+      </div>
+    `;
+
+    this.titleOverlay = this.root.querySelector('#title-overlay')!;
+    this.diveBtn = this.root.querySelector('#dive-btn')!;
+    this.hudLayer = this.root.querySelector('#hud-layer')!;
+    this.depthEl = this.root.querySelector('#depth-val')!;
+    this.speedEl = this.root.querySelector('#speed-val')!;
+    this.muteBtn = this.root.querySelector('#mute-btn')!;
+    this.staminaWrap = this.root.querySelector('#stamina-wrap')!;
+    this.staminaFg = this.root.querySelector('#stamina-fg')!;
+    this.modalEl = this.root.querySelector('#modal-backdrop')!;
+    this.gpuBadgeEl = this.root.querySelector('#gpu-badge')!;
+    this.controlsBar = this.root.querySelector('#controls-bar')!;
+    this.interactPromptBtn = this.root.querySelector('#seal-interact-prompt')!;
+    this.interactPromptLabel = this.root.querySelector('#seal-interact-label')!;
+    this.echoToastEl = this.root.querySelector('#seal-echo-toast')!;
+    this.interactPromptBtn.addEventListener('click', () => {
+      if (this.nearbySealAvailable && !this.chatActive && !this.modalOpen) {
+        this.callbacks.onInteractSeal();
+      }
+    });
+
+    this.diveBtn.addEventListener('click', () => {
+      this.titleOverlay.classList.add('hidden');
+      this.hudLayer.style.display = 'block';
+      this.callbacks.onStartGame();
+    });
+
+    this.muteBtn.addEventListener('click', () => {
+      const muted = this.callbacks.onToggleMute();
+      this.muteBtn.textContent = muted ? '🔇' : '🔊';
+    });
+
+    this.root.querySelector('#chat-open-btn')!.addEventListener('click', () => this.callbacks.onOpenChat());
+    this.root.querySelector('#settings-btn')!.addEventListener('click', () => this.setModalOpen(true));
+    this.root.querySelector('#close-modal-btn')!.addEventListener('click', () => this.setModalOpen(false));
+
+    (this.root.querySelector('#music-slider') as HTMLInputElement).addEventListener('input', (e) => {
+      this.callbacks.onMusicVolume(parseFloat((e.target as HTMLInputElement).value));
+    });
+    (this.root.querySelector('#sfx-slider') as HTMLInputElement).addEventListener('input', (e) => {
+      this.callbacks.onSfxVolume(parseFloat((e.target as HTMLInputElement).value));
+    });
+    (this.root.querySelector('#sens-slider') as HTMLInputElement).addEventListener('input', (e) => {
+      this.callbacks.onSensitivity(parseFloat((e.target as HTMLInputElement).value));
+    });
+    (this.root.querySelector('#invert-y-check') as HTMLInputElement).addEventListener('change', (e) => {
+      this.callbacks.onInvertY((e.target as HTMLInputElement).checked);
+    });
+
+    const presetBtns = Array.from(this.root.querySelectorAll('.preset-btn')) as HTMLButtonElement[];
+    for (const btn of presetBtns) {
+      btn.addEventListener('click', () => {
+        presetBtns.forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        this.callbacks.onGraphicsPreset(btn.dataset.preset as GraphicsPreset);
+      });
+    }
+
+    window.addEventListener('keydown', (e) => {
+      if (this.titleOverlay && !this.titleOverlay.classList.contains('hidden')) return;
+      // Ignore hotkeys while typing inside the chat input!
+      const activeTag = (document.activeElement?.tagName || '').toLowerCase();
+      if (activeTag === 'input' || activeTag === 'textarea') return;
+      if (this.chatActive) return;
+
+      if (e.code === 'KeyT') {
+        e.preventDefault();
+        this.callbacks.onOpenChat();
+      } else if (e.code === 'KeyE') {
+        if (this.nearbySealAvailable && !this.modalOpen) {
+          e.preventDefault();
+          this.callbacks.onInteractSeal();
+        }
+      } else if (e.code === 'KeyH') {
+        this.zenHidden = !this.zenHidden;
+        this.hudLayer.classList.toggle('zen-hidden', this.zenHidden);
+      } else if (e.code === 'KeyM') {
+        const muted = this.callbacks.onToggleMute();
+        this.muteBtn.textContent = muted ? '🔇' : '🔊';
+      } else if (e.code === 'Escape') {
+        if (document.pointerLockElement) return;
+        this.setModalOpen(!this.modalOpen);
+      }
+    });
+  }
+
+  public setReady(): void {
+    this.diveBtn.disabled = false;
+    this.diveBtn.textContent = 'Dive Into the Ocean';
+  }
+
+  public setGpuName(name: string): void {
+    this.gpuBadgeEl.textContent = name;
+  }
+
+  public setModalOpen(open: boolean): void {
+    this.modalOpen = open;
+    this.modalEl.classList.toggle('open', open);
+    if (open && document.pointerLockElement) {
+      document.exitPointerLock();
+    }
+    this.callbacks.onModalToggle(open);
+  }
+
+  public setChatActive(active: boolean): void {
+    this.chatActive = active;
+    if (this.controlsBar) {
+      this.controlsBar.style.opacity = active ? '0' : '1';
+      this.controlsBar.style.pointerEvents = active ? 'none' : 'auto';
+    }
+    const openBtn = this.root.querySelector('#chat-open-btn') as HTMLElement | null;
+    if (openBtn) {
+      openBtn.style.display = active ? 'none' : 'flex';
+    }
+    if (active) {
+      this.setNearbySealPrompt(null);
+    }
+  }
+
+  public setNearbySealPrompt(label: string | null): void {
+    const show = Boolean(label) && !this.chatActive && !this.modalOpen;
+    this.nearbySealAvailable = show;
+    if (label) {
+      this.interactPromptLabel.textContent = label;
+    }
+    this.interactPromptBtn.classList.toggle('visible', show);
+    this.interactPromptBtn.setAttribute('aria-hidden', show ? 'false' : 'true');
+  }
+
+  public showSealEchoToast(text: string): void {
+    if (this.chatActive || this.modalOpen) return;
+    this.echoToastEl.textContent = text;
+    this.echoToastEl.classList.add('visible');
+    if (this.echoToastTimer !== null) {
+      window.clearTimeout(this.echoToastTimer);
+    }
+    this.echoToastTimer = window.setTimeout(() => {
+      this.echoToastEl.classList.remove('visible');
+      this.echoToastTimer = null;
+    }, 4400);
+  }
+
+  public updateTelemetry(
+    depthMeters: number,
+    speedMps: number,
+    stamina: number,
+    isAirborne: boolean,
+    staminaExhausted = false
+  ): void {
+    if (isAirborne) {
+      this.depthEl.textContent = `↑ ${Math.max(0, -depthMeters).toFixed(1)}m`;
+    } else {
+      this.depthEl.textContent = `${Math.max(0, depthMeters).toFixed(1)}m`;
+    }
+    const knots = speedMps * 1.94384;
+    this.speedEl.textContent = `${knots.toFixed(1)} kt`;
+
+    const showWheel = stamina < 0.99 || staminaExhausted;
+    this.staminaWrap.classList.toggle('visible', showWheel);
+    const circ = 144.51;
+    this.staminaFg.setAttribute('stroke-dashoffset', String(circ * (1 - stamina)));
+    this.staminaFg.classList.toggle('low', stamina < 0.28 || staminaExhausted);
+  }
+}
