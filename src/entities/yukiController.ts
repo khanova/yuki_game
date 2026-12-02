@@ -5,8 +5,10 @@ import { getWaveHeight } from '../world/oceanSurface';
 import { getSeabedHeight, BubbleGeyser, ReefObstacle } from '../world/environment';
 import { OceanBorders } from '../world/oceanBorders';
 import { SparkCave } from '../world/sparkCave';
+import { WormholeCave } from '../world/wormholeCave';
 import { OceanParticles } from '../world/particles';
 import { YukiMood } from '../chat/yukiChat';
+import { RelativisticPhysicsEngine, ObserverRelativityMetrics, C_LIGHT } from '../space/relativityPhysics';
 
 export interface YukiCallbacks {
   onBark: (pos: THREE.Vector3) => void;
@@ -38,8 +40,20 @@ export class YukiController {
   private readonly camTargetSmooth = new THREE.Vector3(0, -4.0, 6);
 
   private modelRoot: THREE.Object3D | null = null;
+  private spaceModelRoot: THREE.Object3D | null = null;
+  private oceanBones = new Map<string, THREE.Bone>();
+  private oceanBoneRestRot = new Map<string, THREE.Euler>();
+  private spaceBones = new Map<string, THREE.Bone>();
+  private spaceBoneRestRot = new Map<string, THREE.Euler>();
   private bones = new Map<string, THREE.Bone>();
   private boneRestRot = new Map<string, THREE.Euler>();
+
+  // Relativistic Space Mode state (exact 4-velocity u = gamma * beta so |v| < c strictly!)
+  public inSpaceMode = false;
+  public geodesicFreeFall = false;
+  public spaceThrustLevel = 0;
+  public readonly fourVelSpatial = new THREE.Vector3(0, 0, 0); // u = gamma * (v / c)
+  private thrusterGlowMat: THREE.MeshStandardMaterial | null = null;
 
   private keys = new Set<string>();
   private rightMouseDown = false;
@@ -100,8 +114,13 @@ export class YukiController {
   }
 
   public async load(loader: GLTFLoader): Promise<void> {
-    const gltf = await loader.loadAsync('/models/yuki_seal.glb');
-    this.modelRoot = gltf.scene;
+    const [oceanGltf, spaceGltf] = await Promise.all([
+      loader.loadAsync('/models/yuki_seal.glb'),
+      loader.loadAsync('/models/yuki_spacesuit.glb'),
+    ]);
+
+    // 1. Ocean Sanctuary Model (BotW anime cel-shaded Yuki!)
+    this.modelRoot = oceanGltf.scene;
     stylizeModelBotW(this.modelRoot, {
       outlineThickness: 0.014,
       inkColor: '#1a3052',
@@ -112,14 +131,110 @@ export class YukiController {
     this.modelRoot.traverse((obj) => {
       if ((obj as THREE.Bone).isBone) {
         const b = obj as THREE.Bone;
-        this.bones.set(b.name, b);
-        this.boneRestRot.set(b.name, b.rotation.clone());
+        this.oceanBones.set(b.name, b);
+        this.oceanBoneRestRot.set(b.name, b.rotation.clone());
       }
     });
-
     this.group.add(this.modelRoot);
+
+    // 2. Relativistic Space Level Model (Yuki inside her pressurized EVA Spacesuit!)
+    this.spaceModelRoot = spaceGltf.scene;
+    this.spaceModelRoot.traverse((obj) => {
+      if ((obj as THREE.Bone).isBone) {
+        const b = obj as THREE.Bone;
+        this.spaceBones.set(b.name, b);
+        this.spaceBoneRestRot.set(b.name, b.rotation.clone());
+      } else if ((obj as THREE.Mesh).isMesh) {
+        const mesh = obj as THREE.Mesh;
+        mesh.frustumCulled = false;
+        mesh.castShadow = false;
+        mesh.receiveShadow = false;
+        const m = mesh.material as THREE.MeshStandardMaterial;
+        if (m) {
+          if (m.map) m.map.colorSpace = THREE.SRGBColorSpace;
+          m.fog = false;
+          if (m.name === 'helmet_glass') {
+            // Crystal-clear refractive-look EVA bubble visor so Yuki's round face & blinking eyes shine clearly!
+            mesh.material = new THREE.MeshPhysicalMaterial({
+              name: 'helmet_glass',
+              color: new THREE.Color('#c8ecff'),
+              emissive: new THREE.Color('#2c6294'),
+              emissiveIntensity: 0.16,
+              roughness: 0.06,
+              metalness: 0.08,
+              transparent: true,
+              opacity: 0.24,
+              depthWrite: false,
+              clearcoat: 1.0,
+              clearcoatRoughness: 0.05,
+              side: THREE.FrontSide,
+            });
+            mesh.renderOrder = 6;
+          } else if (m.name === 'suit_thruster_glow') {
+            m.emissive = new THREE.Color('#42d4ff');
+            m.emissiveIntensity = 2.1;
+            this.thrusterGlowMat = m;
+          } else if (m.name === 'yuki_coat') {
+            // Subtle warm helmet-interior glow so Yuki's cute face is always clearly illuminated in deep space!
+            m.emissive = new THREE.Color('#3b465c');
+            m.emissiveIntensity = 0.34;
+          } else if (m.name === 'suit_gold') {
+            m.emissive = new THREE.Color('#422e0e');
+            m.emissiveIntensity = 0.22;
+          }
+        }
+      }
+    });
+    this.spaceModelRoot.visible = false;
+    this.group.add(this.spaceModelRoot);
+
+    this.bones = this.oceanBones;
+    this.boneRestRot = this.oceanBoneRestRot;
+
     this.group.rotation.order = 'YXZ';
     this.group.rotation.y = this.yawAngle;
+  }
+
+  /**
+   * Seamlessly switch Yuki between Ocean Sanctuary swimming mode and Relativistic Space EVA Spacesuit mode!
+   */
+  public setSpaceMode(inSpace: boolean, spawnPos?: THREE.Vector3, spawnYaw?: number): void {
+    this.inSpaceMode = inSpace;
+    this.isDashing = false;
+    this.isAirborne = false;
+    this.geodesicFreeFall = false;
+    this.spaceThrustLevel = 0;
+    this.fourVelSpatial.set(0, 0, 0);
+    this.velocity.set(0, 0, 0);
+    this.currentSpeed = 0;
+
+    if (this.modelRoot) this.modelRoot.visible = !inSpace;
+    if (this.spaceModelRoot) this.spaceModelRoot.visible = inSpace;
+    this.bones = inSpace ? this.spaceBones : this.oceanBones;
+    this.boneRestRot = inSpace ? this.spaceBoneRestRot : this.oceanBoneRestRot;
+
+    if (spawnPos) {
+      this.position.copy(spawnPos);
+      this.group.position.copy(spawnPos);
+    }
+    if (spawnYaw !== undefined) {
+      this.yawAngle = spawnYaw;
+      this.camYaw = spawnYaw - Math.PI;
+      this.camPitch = inSpace ? 0.14 : 0.16;
+    }
+    this.bankAngle = 0;
+    this.pitchAngle = 0;
+    this.group.rotation.set(0, this.yawAngle, 0, 'YXZ');
+    this.forward.set(0, 0, 1).applyEuler(this.group.rotation).normalize();
+
+    // Snap camera smoothly behind Yuki immediately on portal transition
+    const offset = new THREE.Vector3(
+      Math.sin(this.camYaw) * Math.cos(this.camPitch),
+      Math.sin(this.camPitch),
+      Math.cos(this.camYaw) * Math.cos(this.camPitch)
+    ).multiplyScalar(this.camDistance);
+    this.camTargetSmooth.copy(this.position).add(new THREE.Vector3(0, 0.55, 0)).addScaledVector(this.forward, 1.35);
+    this.camPosSmooth.copy(this.camTargetSmooth).add(offset);
   }
 
   private bindInputListeners(): void {
@@ -135,6 +250,9 @@ export class YukiController {
       }
       if (code === 'KeyR' && this.barrelRollTimer <= 0) {
         this.barrelRollTimer = 0.75;
+      }
+      if (code === 'KeyG' && this.inSpaceMode) {
+        this.geodesicFreeFall = !this.geodesicFreeFall;
       }
     });
 
@@ -211,7 +329,11 @@ export class YukiController {
   public triggerBark(): void {
     this.barkCooldown = 0.65;
     this.happySquintTimer = 0.52;
-    this.recordEvent('You just gave a cheerful seal bark that echoed through the water!');
+    this.recordEvent(
+      this.inSpaceMode
+        ? 'You just gave a cheerful seal bark inside your pressurized spacesuit helmet and broadcast a light-speed radio pulse across curved spacetime!'
+        : 'You just gave a cheerful seal bark that echoed through the water!'
+    );
     this.callbacks.onBark(this.position.clone());
   }
 
@@ -343,7 +465,8 @@ export class YukiController {
     geysers: BubbleGeyser[],
     obstacles: ReefObstacle[] = [],
     borders?: OceanBorders,
-    sparkCave?: SparkCave
+    sparkCave?: SparkCave,
+    wormholeCave?: WormholeCave
   ): void {
     this.barkCooldown = Math.max(0, this.barkCooldown - dt);
     this.dashAudioCooldown = Math.max(0, this.dashAudioCooldown - dt);
@@ -420,7 +543,7 @@ export class YukiController {
       this.forward.set(0, 0, 1).applyEuler(this.group.rotation).normalize();
 
       this.animateSkeleton(dt, time);
-      this.updateCamera(dt, camera, sparkCave);
+      this.updateCamera(dt, camera, sparkCave, wormholeCave);
       return;
     }
 
@@ -570,9 +693,12 @@ export class YukiController {
       }
     }
 
-    // Keep Yuki smoothly guided around/inside the hollow Secret Spark Grotto & dry pedestal!
+    // Keep Yuki smoothly guided around/inside BOTH the Secret Spark Grotto AND the Relativity Wormhole Cave!
     if (sparkCave) {
       sparkCave.resolveYukiCollision(this.position, this.velocity);
+    }
+    if (wormholeCave) {
+      wormholeCave.resolveYukiCollision(this.position, this.velocity);
     }
 
     this.currentSpeed = this.velocity.length();
@@ -633,7 +759,254 @@ export class YukiController {
     this.animateSkeleton(dt, time);
 
     // Update smooth third-person spring orbit camera + dynamic dash FOV kick!
-    this.updateCamera(dt, camera, sparkCave);
+    this.updateCamera(dt, camera, sparkCave, wormholeCave);
+  }
+
+  /**
+   * Exact Special + General Relativistic 4-Velocity Flight Controller for Yuki in Space!
+   *
+   * Integrates spatial 4-velocity u = gamma * beta (guaranteeing |v| < c strictly,
+   * reaching up to 0.995c / gamma ~ 10 under Photon-Drive boost!), advances both
+   * Yuki's proper time dtau and universal coordinate time dt_coord = dtau * (gamma / alpha),
+   * applies genuine GR gravity & Kerr Lense-Thirring frame-dragging, and animates Spacesuit Yuki!
+   */
+  public updateSpace(
+    dtProper: number,
+    camera: THREE.PerspectiveCamera,
+    physics: RelativisticPhysicsEngine
+  ): { metrics: ObserverRelativityMetrics; dtCoord: number } {
+    this.barkCooldown = Math.max(0, this.barkCooldown - dtProper);
+    this.happySquintTimer = Math.max(0, this.happySquintTimer - dtProper);
+    this.recentEventTimer = Math.max(0, this.recentEventTimer - dtProper);
+    if (this.barrelRollTimer > 0) {
+      this.barrelRollTimer = Math.max(0, this.barrelRollTimer - dtProper);
+    }
+
+    // Current 3-velocity v = c * u / gamma
+    let gamma = Math.sqrt(1.0 + this.fourVelSpatial.lengthSq());
+    this.velocity.copy(this.fourVelSpatial).multiplyScalar(C_LIGHT / gamma);
+
+    const field = physics.evalGravitationalField(this.position, this.velocity);
+
+    // Gather relativistic ion-drive / photon-drive controls
+    let moveFwd = 0;
+    let moveRight = 0;
+    let moveUp = 0;
+    let photonBoost = false;
+    let wantBrake = false;
+
+    if (this.inChatMode) {
+      // Gently hold position in space while chatting with Yuki inside her spacesuit!
+      this.fourVelSpatial.multiplyScalar(Math.exp(-3.6 * dtProper));
+      this.spaceThrustLevel = THREE.MathUtils.lerp(this.spaceThrustLevel, 0.08, 1.0 - Math.exp(-5.0 * dtProper));
+    } else if (this.activeControl) {
+      if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) moveFwd += 1;
+      if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) moveFwd -= 1;
+      if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) moveRight += 1;
+      if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) moveRight -= 1;
+      if (this.keys.has('Space') || this.keys.has('KeyQ')) moveUp += 1;
+      if (this.keys.has('KeyC') || this.keys.has('ControlLeft') || this.keys.has('ControlRight')) moveUp -= 1;
+      photonBoost = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.rightMouseDown;
+      wantBrake = this.keys.has('KeyX') || this.keys.has('KeyB');
+    }
+
+    const camFwd = new THREE.Vector3(
+      -Math.sin(this.camYaw) * Math.cos(this.camPitch),
+      -Math.sin(this.camPitch),
+      -Math.cos(this.camYaw) * Math.cos(this.camPitch)
+    ).normalize();
+    const camRight = new THREE.Vector3(Math.cos(this.camYaw), 0, -Math.sin(this.camYaw)).normalize();
+    const camUp = new THREE.Vector3().crossVectors(camRight, camFwd).normalize();
+
+    const wishDir = new THREE.Vector3();
+    wishDir.addScaledVector(camFwd, moveFwd);
+    wishDir.addScaledVector(camRight, moveRight);
+    wishDir.addScaledVector(camUp, moveUp);
+    const hasInput = wishDir.lengthSq() > 0.0001;
+    if (hasInput) wishDir.normalize();
+
+    // Update spatial 4-velocity u = gamma * beta via exact relativistic proper acceleration du/dtau = a_proper / c!
+    // Max |u| = 10.0 => beta_max = 10 / sqrt(101) = 0.99504c (gamma = 10.05!)
+    const maxU = 10.0;
+    const uMag = this.fourVelSpatial.length();
+
+    if (!this.inChatMode) {
+      if (wantBrake) {
+        this.fourVelSpatial.multiplyScalar(Math.exp(-4.8 * dtProper));
+        this.spaceThrustLevel = THREE.MathUtils.lerp(this.spaceThrustLevel, 0.85, 1.0 - Math.exp(-8.0 * dtProper));
+      } else if (hasInput) {
+        // Photon-Drive Boost (Shift) scales thrust up exponentially with gamma so reaching 0.995c feels exhilarating!
+        const properAccel = photonBoost ? 1.15 + uMag * 0.72 : 0.72;
+        this.fourVelSpatial.addScaledVector(wishDir, properAccel * dtProper);
+        // Gentle non-boost cruise cap (~0.42c) unless Shift Photon-Drive is engaged (which pushes all the way to 0.995c!)
+        const softCap = photonBoost ? maxU : Math.max(0.46, uMag);
+        if (this.fourVelSpatial.length() > softCap) {
+          this.fourVelSpatial.setLength(softCap);
+        }
+        this.spaceThrustLevel = THREE.MathUtils.lerp(
+          this.spaceThrustLevel,
+          photonBoost ? 1.25 : 0.72,
+          1.0 - Math.exp(-7.0 * dtProper)
+        );
+      } else {
+        if (!this.geodesicFreeFall) {
+          // Smooth inertial damper when releasing keys in Assist mode (still keeps relativistic cruising smooth!)
+          this.fourVelSpatial.multiplyScalar(Math.exp(-0.95 * dtProper));
+        }
+        this.spaceThrustLevel = THREE.MathUtils.lerp(this.spaceThrustLevel, 0.10, 1.0 - Math.exp(-5.0 * dtProper));
+      }
+
+      // Apply General Relativistic gravity + Kerr Lense-Thirring frame-dragging to 4-velocity!
+      // In Pure GR Geodesic mode (G): 100% unmodified GR acceleration!
+      // In Inertial Assist mode: spacesuit station-keeping auto-counters steep radial infall pull near horizons
+      // when hovering hands-off so Yuki can safely hover right inside Kerr's ergosphere (GR 1/alpha = 3x-6x)
+      // to witness strong Gravitational Time Dilation & Blueshift!
+      if (this.geodesicFreeFall) {
+        this.fourVelSpatial.addScaledVector(field.gravAccel, (1.0 / C_LIGHT) * dtProper);
+      } else if (hasInput) {
+        const assistAccel = field.gravAccel.clone();
+        const maxAssistPull = C_LIGHT * 0.22;
+        if (assistAccel.length() > maxAssistPull) {
+          assistAccel.setLength(maxAssistPull);
+        }
+        this.fourVelSpatial.addScaledVector(assistAccel, (0.28 / C_LIGHT) * dtProper);
+      } else {
+        // Active station-keeping damper holds hover cleanly inside strong gravity wells!
+        this.fourVelSpatial.multiplyScalar(Math.exp(-2.4 * dtProper));
+      }
+
+      // Strictly enforce Einstein speed limit |v| < c (|u| <= maxU -> beta <= 0.99504c)!
+      if (this.fourVelSpatial.length() > maxU) {
+        this.fourVelSpatial.setLength(maxU);
+      }
+    }
+
+    // Recompute exact Lorentz factor gamma, 3-velocity v, and combined SR + GR time dilation dt_coord / dtau!
+    gamma = Math.sqrt(1.0 + this.fourVelSpatial.lengthSq());
+    this.velocity.copy(this.fourVelSpatial).multiplyScalar(C_LIGHT / gamma);
+    const beta = this.fourVelSpatial.length() / gamma;
+    this.currentSpeed = this.velocity.length();
+    this.isDashing = photonBoost && hasInput;
+
+    // Exact combined Special & General Relativistic Time Dilation: dt_coord = dtau * (gamma / alpha)!
+    // Up to 36x combined SR + GR dilation while preserving sub-stepped RK4 stability!
+    const rawRate = gamma / Math.max(0.05, field.lapseAlpha);
+    const dtCoord = dtProper * Math.min(rawRate, 36.0);
+
+    physics.properTime += dtProper;
+    physics.stepCosmos(dtCoord);
+
+    // Exact relativistic worldline displacement: dx = v * dt_coord = (gamma * v / alpha) * dtau!
+    // Respects Lorentz length contraction & time dilation identically (dx / dt_coord === v)!
+    this.position.addScaledVector(this.velocity, dtCoord);
+
+    // Keep Yuki clear of the 3 stars' glowing photospheres (gentle radiative bounce!)
+    for (const st of physics.stars) {
+      const dx = this.position.x - st.pos.x;
+      const dy = this.position.y - st.pos.y;
+      const dz = this.position.z - st.pos.z;
+      const dist = Math.hypot(dx, dy, dz);
+      const minR = st.radius + 2.4;
+      if (dist < minR && dist > 1e-4) {
+        const push = minR / dist;
+        this.position.set(st.pos.x + dx * push, st.pos.y + dy * push, st.pos.z + dz * push);
+        this.fourVelSpatial.multiplyScalar(0.5);
+      }
+    }
+
+    // Generous cosmic sector boundary (radius 2200u) giving full room for Lorentz-contracted 0.99c cruising!
+    const sectorDist = this.position.length();
+    if (sectorDist > 2200) {
+      this.position.multiplyScalar(2200 / sectorDist);
+    }
+
+    // Smooth zero-G spacesuit orientation aligning Yuki's nose with thrust/velocity!
+    const steerVec = hasInput ? wishDir : this.velocity;
+    if (!this.inChatMode && steerVec.lengthSq() > 0.04) {
+      const targetYaw = Math.atan2(steerVec.x, steerVec.z);
+      let dyaw = targetYaw - this.yawAngle;
+      while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+      while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+      this.yawAngle += dyaw * (1.0 - Math.exp(-5.4 * dtProper));
+
+      const targetBank = THREE.MathUtils.clamp(-dyaw * 1.05, -0.62, 0.62);
+      this.bankAngle = THREE.MathUtils.lerp(this.bankAngle, targetBank, 1.0 - Math.exp(-5.5 * dtProper));
+
+      const horiz = Math.hypot(steerVec.x, steerVec.z);
+      const targetPitch = -Math.atan2(steerVec.y, Math.max(horiz, 0.35));
+      this.pitchAngle = THREE.MathUtils.lerp(
+        this.pitchAngle,
+        THREE.MathUtils.clamp(targetPitch, -1.15, 1.15),
+        1.0 - Math.exp(-5.2 * dtProper)
+      );
+    } else {
+      this.bankAngle = THREE.MathUtils.lerp(this.bankAngle, 0, 1.0 - Math.exp(-3.0 * dtProper));
+      this.pitchAngle = THREE.MathUtils.lerp(this.pitchAngle, -0.04, 1.0 - Math.exp(-3.0 * dtProper));
+    }
+
+    const rollSpin =
+      this.barrelRollTimer > 0
+        ? Math.sin((1.0 - this.barrelRollTimer / 0.75) * Math.PI * 0.5) * Math.PI * 2
+        : 0;
+
+    this.group.position.copy(this.position);
+    this.group.rotation.set(this.pitchAngle, this.yawAngle, this.bankAngle + rollSpin, 'YXZ');
+    this.forward.set(0, 0, 1).applyEuler(this.group.rotation).normalize();
+
+    // Pulse spacesuit Cherenkov thruster emissive glow with thrust & relativistic speed!
+    if (this.thrusterGlowMat) {
+      this.thrusterGlowMat.emissiveIntensity = 1.4 + this.spaceThrustLevel * 2.2 + beta * 3.0;
+      this.thrusterGlowMat.emissive.setHSL(0.54 + beta * 0.16, 0.92, 0.62);
+    }
+
+    // Animate Spacesuit Yuki's 15-bone rig (gentle zero-G floating & flipper attitude steering!)
+    this.animateSkeleton(dtProper, physics.properTime);
+
+    // Space third-person orbit camera (no seabed clamp, smooth dynamic FOV kick at near-c!)
+    this.updateSpaceCamera(dtProper, camera, beta);
+
+    const metrics = physics.computeObserverMetrics(this.position, this.velocity);
+    return { metrics, dtCoord };
+  }
+
+  private updateSpaceCamera(dt: number, camera: THREE.PerspectiveCamera, beta: number): void {
+    let desiredTarget: THREE.Vector3;
+    let desiredPos: THREE.Vector3;
+
+    if (this.inChatMode) {
+      const fwdH = new THREE.Vector3(Math.sin(this.yawAngle), 0, Math.cos(this.yawAngle)).normalize();
+      const rightH = new THREE.Vector3(Math.cos(this.yawAngle), 0, -Math.sin(this.yawAngle)).normalize();
+      desiredTarget = this.position.clone().addScaledVector(fwdH, 0.55).add(new THREE.Vector3(0, -0.18, 0));
+      desiredPos = this.position
+        .clone()
+        .addScaledVector(fwdH, 2.75)
+        .addScaledVector(rightH, 0.78)
+        .add(new THREE.Vector3(0, 0.34, 0));
+    } else {
+      desiredTarget = this.position.clone().add(new THREE.Vector3(0, 0.45, 0));
+      desiredTarget.addScaledVector(this.forward, 1.2);
+      const offset = new THREE.Vector3(
+        Math.sin(this.camYaw) * Math.cos(this.camPitch),
+        Math.sin(this.camPitch),
+        Math.cos(this.camYaw) * Math.cos(this.camPitch)
+      ).multiplyScalar(this.camDistance);
+      desiredPos = desiredTarget.clone().add(offset);
+    }
+
+    const posRate = this.inChatMode ? 5.5 : 9.0;
+    const tgtRate = this.inChatMode ? 6.5 : 11.0;
+    this.camPosSmooth.lerp(desiredPos, 1.0 - Math.exp(-posRate * dt));
+    this.camTargetSmooth.lerp(desiredTarget, 1.0 - Math.exp(-tgtRate * dt));
+
+    camera.position.copy(this.camPosSmooth);
+    camera.lookAt(this.camTargetSmooth);
+
+    // Keep base FOV crisp (58° -> 66° slightly wider at relativistic speeds; real aberration happens in the ray-tracer!)
+    const targetFov = this.inChatMode ? 46 : 58 + beta * 8.0;
+    if (Math.abs(camera.fov - targetFov) > 0.05) {
+      camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, 1.0 - Math.exp(-5.0 * dt));
+      camera.updateProjectionMatrix();
+    }
   }
 
   private animateSkeleton(dt: number, time: number): void {
@@ -721,7 +1094,12 @@ export class YukiController {
     setRot('eyelidR', lidRot, 0, 0);
   }
 
-  private updateCamera(dt: number, camera: THREE.PerspectiveCamera, sparkCave?: SparkCave): void {
+  private updateCamera(
+    dt: number,
+    camera: THREE.PerspectiveCamera,
+    sparkCave?: SparkCave,
+    wormholeCave?: WormholeCave
+  ): void {
     let desiredTarget: THREE.Vector3;
     let desiredPos: THREE.Vector3;
 
@@ -785,9 +1163,12 @@ export class YukiController {
       desiredPos = desiredTarget.clone().add(offset);
     }
 
-    // Keep third-person orbit camera comfortably inside cave walls when swimming inside the grotto!
+    // Keep third-person orbit camera comfortably inside cave walls when swimming inside either grotto!
     if (sparkCave && !this.fixedChatCamPos) {
       sparkCave.clampCamera(this.position, desiredPos);
+    }
+    if (wormholeCave && !this.fixedChatCamPos) {
+      wormholeCave.clampCamera(this.position, desiredPos);
     }
 
     // Prevent camera from ever clipping beneath the ocean floor or sandy island beach!

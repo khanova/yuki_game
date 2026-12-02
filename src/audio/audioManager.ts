@@ -1,8 +1,13 @@
+import * as THREE from 'three';
+import { RelativisticAudioEngine } from './relativisticAudio';
+import { RelativisticPhysicsEngine, ObserverRelativityMetrics } from '../space/relativityPhysics';
+
 /**
  * Web Audio API soundscape & SFX engine for Yuki the Seal:
  * - Seamless sea-themed lofi hip-hop BGM with dynamic Surface <-> Underwater low-pass filter sweep!
  * - Smooth crossfade between coastal surface waves & deep underwater ambience!
- * - Pitch-varied cute seal barks, dolphin chirps, splashes, hydro-dash, & BotW chimes!
+ * - Relativistic Space Soundscape (SR/GR Doppler-shifted 3-body radio harmonics, Kerr frame-dragging
+ *   hum, LIGO retarded-time BBH gravitational-wave chirp, and proper-frame helmet seal barks!).
  */
 
 export class AudioManager {
@@ -11,10 +16,14 @@ export class AudioManager {
 
   private masterGain: GainNode | null = null;
   private musicGain: GainNode | null = null;
+  private oceanBgmGain: GainNode | null = null;
+  private spaceMusicGain: GainNode | null = null;
   private musicFilter: BiquadFilterNode | null = null;
   private sfxGain: GainNode | null = null;
   private uwAmbGain: GainNode | null = null;
   private surfAmbGain: GainNode | null = null;
+  private readonly spaceAudio = new RelativisticAudioEngine();
+  private inSpaceMode = false;
 
   private started = false;
   private muted = false;
@@ -54,16 +63,26 @@ export class AudioManager {
       this.masterGain.gain.value = 1.0;
       this.masterGain.connect(this.ctx.destination);
 
-      // Music chain: bgm -> musicFilter (underwater LP sweep!) -> musicGain -> master
+      // Music chain:
+      //  - Ocean lofi BGM -> musicFilter -> oceanBgmGain -> musicGain (master music slider!) -> master
+      //  - Relativistic Space Score -> spaceMusicGain -> musicGain -> master
+      this.musicGain = this.ctx.createGain();
+      this.musicGain.gain.value = this.musicVolume;
+      this.musicGain.connect(this.masterGain);
+
       this.musicFilter = this.ctx.createBiquadFilter();
       this.musicFilter.type = 'lowpass';
       this.musicFilter.frequency.value = 2600;
       this.musicFilter.Q.value = 0.85;
 
-      this.musicGain = this.ctx.createGain();
-      this.musicGain.gain.value = this.musicVolume;
-      this.musicFilter.connect(this.musicGain);
-      this.musicGain.connect(this.masterGain);
+      this.oceanBgmGain = this.ctx.createGain();
+      this.oceanBgmGain.gain.value = 1.0;
+      this.musicFilter.connect(this.oceanBgmGain);
+      this.oceanBgmGain.connect(this.musicGain);
+
+      this.spaceMusicGain = this.ctx.createGain();
+      this.spaceMusicGain.gain.value = 1.0;
+      this.spaceMusicGain.connect(this.musicGain);
 
       // SFX bus
       this.sfxGain = this.ctx.createGain();
@@ -78,6 +97,8 @@ export class AudioManager {
       this.surfAmbGain = this.ctx.createGain();
       this.surfAmbGain.gain.value = 0.0;
       this.surfAmbGain.connect(this.sfxGain);
+
+      this.spaceAudio.init(this.ctx, this.sfxGain, this.spaceMusicGain);
     }
     return this.ctx;
   }
@@ -124,6 +145,9 @@ export class AudioManager {
     startLoop('bgm', this.musicFilter);
     startLoop('underwater_amb', this.uwAmbGain);
     startLoop('surface_amb', this.surfAmbGain);
+
+    // Sync initial Ocean vs Space audio bus gains cleanly even if started after entering Space!
+    this.setSpaceMode(this.inSpaceMode);
   }
 
   public setMuted(mute: boolean): void {
@@ -144,6 +168,121 @@ export class AudioManager {
     }
   }
 
+  public setSpaceMode(inSpace: boolean): void {
+    this.inSpaceMode = inSpace;
+    this.spaceAudio.setActive(inSpace);
+    if (!this.ctx || !this.oceanBgmGain || !this.uwAmbGain || !this.surfAmbGain) return;
+    const now = this.ctx.currentTime;
+    if (inSpace) {
+      this.oceanBgmGain.gain.setTargetAtTime(0.0, now, 0.30);
+      this.uwAmbGain.gain.setTargetAtTime(0.0, now, 0.20);
+      this.surfAmbGain.gain.setTargetAtTime(0.0, now, 0.20);
+    } else {
+      this.oceanBgmGain.gain.setTargetAtTime(1.0, now, 0.32);
+    }
+  }
+
+  public playWormholeTraversal(toSpace: boolean): void {
+    if (!this.started) return;
+    this.spaceAudio.playWormholeTraversal(toSpace);
+  }
+
+  public playLatticeKeyGranted(): void {
+    if (!this.started || !this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    // Crisp post-quantum lattice keygen ascending crystalline arpeggio (D5-F#5-A5-D6-E6)
+    const notes = [587.33, 739.99, 880.0, 1174.66, 1318.51];
+    notes.forEach((freq, i) => {
+      if (!this.ctx || !this.sfxGain) return;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = i % 2 === 0 ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(freq, now + i * 0.075);
+      gain.gain.setValueAtTime(0.0001, now + i * 0.075);
+      gain.gain.exponentialRampToValueAtTime(0.14, now + i * 0.075 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.075 + 0.36);
+      osc.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(now + i * 0.075);
+      osc.stop(now + i * 0.075 + 0.38);
+    });
+  }
+
+  public playLatticeSealUnlock(): void {
+    if (!this.started || !this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    // Resonant emerald-cyan lattice barrier dissolution chord
+    const notes = [293.66, 440.0, 587.33, 880.0, 1174.66];
+    notes.forEach((freq, i) => {
+      if (!this.ctx || !this.sfxGain) return;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + i * 0.06);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.12, now + i * 0.06 + 0.85);
+      gain.gain.setValueAtTime(0.0001, now + i * 0.06);
+      gain.gain.exponentialRampToValueAtTime(0.12, now + i * 0.06 + 0.05);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.06 + 0.92);
+      osc.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(now + i * 0.06);
+      osc.stop(now + i * 0.06 + 0.96);
+    });
+  }
+
+  public playLatticeSealBounce(): void {
+    if (!this.started || !this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(240, now);
+    osc.frequency.exponentialRampToValueAtTime(115, now + 0.24);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(0.16, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.26);
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.28);
+  }
+
+  public updateSpaceAudio(
+    dtProper: number,
+    camera: THREE.PerspectiveCamera,
+    yukiPos: THREE.Vector3,
+    yukiThrust: number,
+    physics: RelativisticPhysicsEngine,
+    metrics: ObserverRelativityMetrics
+  ): void {
+    if (!this.started || !this.inSpaceMode) return;
+    this.spaceAudio.update(dtProper, camera, yukiPos, yukiThrust, physics, metrics);
+  }
+
+  /**
+   * Pressurized spacesuit helmet seal bark: stays at Yuki's unchanged proper pitch (Principle of Relativity!)
+   * with cozy helmet-comms bandpass EQ!
+   */
+  public playHelmetSealBark(): void {
+    if (!this.started || !this.ctx || !this.sfxGain) return;
+    const idx = 1 + Math.floor(Math.random() * 3);
+    const buf = this.buffers.get(`bark_${idx}`);
+    if (!buf) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = 0.96 + Math.random() * 0.08;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 1150;
+    bp.Q.value = 1.1;
+    const g = this.ctx.createGain();
+    g.gain.value = 0.92;
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.sfxGain);
+    src.start(0);
+  }
+
   public setSfxVolume(vol: number): void {
     this.sfxVolume = vol;
     if (this.sfxGain && this.ctx) {
@@ -156,7 +295,7 @@ export class AudioManager {
    * between sunlit surface waves and deep underwater coral reefs!
    */
   public updateEnvironment(cameraY: number, dt: number): void {
-    if (!this.started || !this.ctx || !this.musicFilter || !this.uwAmbGain || !this.surfAmbGain) return;
+    if (!this.started || this.inSpaceMode || !this.ctx || !this.musicFilter || !this.uwAmbGain || !this.surfAmbGain) return;
     const isUnder = cameraY < 0.08 ? 1.0 : 0.0;
     const depth = Math.max(0, -cameraY);
 

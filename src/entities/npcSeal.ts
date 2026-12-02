@@ -4,6 +4,7 @@ import { stylizeModelBotW } from '../shaders/toonMaterial';
 import { getSeabedHeight, ReefObstacle } from '../world/environment';
 import { getWaveHeight } from '../world/oceanSurface';
 import { SparkCave, SPARK_CAVE_X, SPARK_CAVE_Z } from '../world/sparkCave';
+import { WormholeCave, WORMHOLE_CAVE_X, WORMHOLE_CAVE_Z } from '../world/wormholeCave';
 import { OceanParticles } from '../world/particles';
 import { YukiMood } from '../chat/yukiChat';
 
@@ -209,7 +210,8 @@ export class NpcSeal {
       const wz = Math.sin(ang) * rad;
       const floorY = getSeabedHeight(wx, wz);
       if (floorY > -4.6) continue; // Stay clear of islands & ultra-shallow sandbars!
-      if (Math.hypot(wx - SPARK_CAVE_X, wz - SPARK_CAVE_Z) < 27.5) continue; // Stay outside sea-cave mountain!
+      if (Math.hypot(wx - SPARK_CAVE_X, wz - SPARK_CAVE_Z) < 27.5) continue; // Stay outside Spark Cave!
+      if (Math.hypot(wx - WORMHOLE_CAVE_X, wz - WORMHOLE_CAVE_Z) < 26.5) continue; // Stay outside Wormhole Cave!
       if (Math.hypot(wx - this.position.x, wz - this.position.z) < 22) continue;
 
       const minDepth = Math.max(floorY + 2.2, -7.8);
@@ -229,7 +231,8 @@ export class NpcSeal {
     yukiPos: THREE.Vector3,
     particles: OceanParticles,
     obstacles: ReefObstacle[],
-    sparkCave?: SparkCave
+    sparkCave?: SparkCave,
+    wormholeCave?: WormholeCave
   ): void {
     this.happySquintTimer = Math.max(0, this.happySquintTimer - dt);
 
@@ -333,6 +336,9 @@ export class NpcSeal {
 
     if (sparkCave) {
       sparkCave.resolveNpcCollision(this.position);
+    }
+    if (wormholeCave) {
+      wormholeCave.resolveNpcCollision(this.position);
     }
 
     // Don't overlap Yuki's round body!

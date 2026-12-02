@@ -1,3 +1,6 @@
+import { ObserverRelativityMetrics, BbhPhase } from '../space/relativityPhysics';
+import { SpaceBeaconScreenPos } from '../space/spaceLevel';
+
 export type GraphicsPreset = 'ultra' | 'high' | 'balanced';
 
 export interface HudCallbacks {
@@ -11,6 +14,7 @@ export interface HudCallbacks {
   onInvertY: (v: boolean) => void;
   onGraphicsPreset: (preset: GraphicsPreset) => void;
   onModalToggle: (open: boolean) => void;
+  onReplayBbhMerger?: () => void;
 }
 
 export class GameHUD {
@@ -29,7 +33,22 @@ export class GameHUD {
   private zenHidden = false;
   private modalOpen = false;
   private chatActive = false;
+  private inSpaceMode = false;
   private controlsBar!: HTMLElement;
+  private oceanPillEl!: HTMLElement;
+  private latticeKeyPillEl!: HTMLElement;
+  private latticeKeyTextEl!: HTMLElement;
+  private spaceTelemetryEl!: HTMLElement;
+  private spaceVelEl!: HTMLElement;
+  private spaceGammaEl!: HTMLElement;
+  private spaceGravDilEl!: HTMLElement;
+  private spaceRedshiftEl!: HTMLElement;
+  private spaceClockEl!: HTMLElement;
+  private spaceBbhEl!: HTMLElement;
+  private spaceModeTagEl!: HTMLElement;
+  private spaceAlertEl!: HTMLElement;
+  private spaceBeaconsEl!: HTMLElement;
+  private beaconEls = new Map<string, HTMLElement>();
   private interactPromptBtn!: HTMLButtonElement;
   private interactPromptLabel!: HTMLElement;
   private echoToastEl!: HTMLElement;
@@ -66,14 +85,43 @@ export class GameHUD {
       </div>
 
       <div class="hud-layer" id="hud-layer" style="display:none">
+        <div class="space-beacons-layer" id="space-beacons-layer" style="display:none"></div>
+
         <div class="hud-top-left">
-          <div class="pill-badge">
+          <div class="pill-badge" id="ocean-pill">
             <span>🌊</span>
             <span class="depth-val" id="depth-val">4.4m</span>
             <span style="opacity:0.35">|</span>
             <span class="speed-val" id="speed-val">0.0 kt</span>
           </div>
+
+          <div class="pill-badge lattice-key-pill" id="lattice-key-pill" style="display:none">
+            <span>🔑</span>
+            <span class="lattice-key-text" id="lattice-key-text">ML-KEM Keys · Wormhole Cave</span>
+          </div>
+
+          <div class="space-telemetry" id="space-telemetry" style="display:none">
+            <div class="space-tel-row space-tel-main">
+              <span class="space-vel" id="space-vel">0.000c</span>
+              <span class="space-sep">|</span>
+              <span class="space-metric" id="space-gamma">γ = 1.000</span>
+              <span class="space-sep">|</span>
+              <span class="space-metric" id="space-grav-dil">GR 1/α = 1.00×</span>
+            </div>
+            <div class="space-tel-row space-tel-sub">
+              <span id="space-redshift">z_g = 0.000 · dt/dτ = 1.00×</span>
+            </div>
+            <div class="space-tel-row space-tel-clocks">
+              <span id="space-clocks">Yuki τ 00:00.0 · Coord t 00:00.0</span>
+            </div>
+            <div class="space-tel-row space-tel-status">
+              <span class="space-bbh-pill" id="space-bbh-pill">BBH: INSPIRAL</span>
+              <span class="space-mode-pill" id="space-mode-pill">Inertial Assist</span>
+            </div>
+          </div>
         </div>
+
+        <div class="space-alert-banner" id="space-alert-banner"></div>
 
         <div class="hud-top-right">
           <button class="chat-open-pill" id="chat-open-btn" title="Talk to Yuki (T)">
@@ -119,7 +167,7 @@ export class GameHUD {
 
           <div class="section-label">Audio &amp; Controls</div>
           <div class="setting-row">
-            <span>Ocean Lofi Music Volume</span>
+            <span>Ocean &amp; Space Music Volume</span>
             <input type="range" id="music-slider" min="0" max="1" step="0.02" value="0.62" />
           </div>
           <div class="setting-row">
@@ -163,6 +211,19 @@ export class GameHUD {
     this.modalEl = this.root.querySelector('#modal-backdrop')!;
     this.gpuBadgeEl = this.root.querySelector('#gpu-badge')!;
     this.controlsBar = this.root.querySelector('#controls-bar')!;
+    this.oceanPillEl = this.root.querySelector('#ocean-pill')!;
+    this.latticeKeyPillEl = this.root.querySelector('#lattice-key-pill')!;
+    this.latticeKeyTextEl = this.root.querySelector('#lattice-key-text')!;
+    this.spaceTelemetryEl = this.root.querySelector('#space-telemetry')!;
+    this.spaceVelEl = this.root.querySelector('#space-vel')!;
+    this.spaceGammaEl = this.root.querySelector('#space-gamma')!;
+    this.spaceGravDilEl = this.root.querySelector('#space-grav-dil')!;
+    this.spaceRedshiftEl = this.root.querySelector('#space-redshift')!;
+    this.spaceClockEl = this.root.querySelector('#space-clocks')!;
+    this.spaceBbhEl = this.root.querySelector('#space-bbh-pill')!;
+    this.spaceModeTagEl = this.root.querySelector('#space-mode-pill')!;
+    this.spaceAlertEl = this.root.querySelector('#space-alert-banner')!;
+    this.spaceBeaconsEl = this.root.querySelector('#space-beacons-layer')!;
     this.interactPromptBtn = this.root.querySelector('#seal-interact-prompt')!;
     this.interactPromptLabel = this.root.querySelector('#seal-interact-label')!;
     this.echoToastEl = this.root.querySelector('#seal-echo-toast')!;
@@ -230,6 +291,8 @@ export class GameHUD {
       } else if (e.code === 'KeyM') {
         const muted = this.callbacks.onToggleMute();
         this.muteBtn.textContent = muted ? '🔇' : '🔊';
+      } else if (e.code === 'KeyV' && this.inSpaceMode) {
+        this.callbacks.onReplayBbhMerger?.();
       } else if (e.code === 'Escape') {
         if (document.pointerLockElement) return;
         this.setModalOpen(!this.modalOpen);
@@ -313,5 +376,126 @@ export class GameHUD {
     const circ = 144.51;
     this.staminaFg.setAttribute('stroke-dashoffset', String(circ * (1 - stamina)));
     this.staminaFg.classList.toggle('low', stamina < 0.28 || staminaExhausted);
+  }
+
+  public setSpaceMode(inSpace: boolean): void {
+    this.inSpaceMode = inSpace;
+    this.oceanPillEl.style.display = inSpace ? 'none' : 'flex';
+    if (inSpace) {
+      this.latticeKeyPillEl.style.display = 'none';
+    }
+    this.spaceTelemetryEl.style.display = inSpace ? 'flex' : 'none';
+    this.spaceBeaconsEl.style.display = inSpace ? 'block' : 'none';
+    this.echoToastEl.classList.toggle('space-toast', inSpace);
+    if (inSpace) {
+      this.staminaWrap.classList.remove('visible');
+      this.controlsBar.innerHTML = `
+        <span><span class="keycap">WASD</span>Thrust</span>
+        <span><span class="keycap">Shift</span>Photon Drive → c</span>
+        <span><span class="keycap">Space / C</span>Up / Down</span>
+        <span><span class="keycap">X</span>Brake</span>
+        <span><span class="keycap">G</span>GR Geodesic</span>
+        <span><span class="keycap">V</span>Reset BBH</span>
+        <span><span class="keycap">F</span>Radio Bark</span>
+        <span><span class="keycap">T</span>Chat</span>
+        <span><span class="keycap">H</span>Zen HUD</span>
+      `;
+    } else {
+      this.spaceAlertEl.classList.remove('visible');
+      this.controlsBar.innerHTML = `
+        <span><span class="keycap">WASD</span>Swim</span>
+        <span><span class="keycap">Mouse</span>Orbit</span>
+        <span><span class="keycap">Space / C</span>Up / Down</span>
+        <span><span class="keycap">Shift</span>Dash</span>
+        <span><span class="keycap">F</span>Bark</span>
+        <span><span class="keycap">T</span>Chat</span>
+        <span><span class="keycap">H</span>Zen HUD</span>
+      `;
+    }
+  }
+
+  public updateLatticeCompass(hasKey: boolean, text: string): void {
+    if (this.inSpaceMode || !hasKey) {
+      this.latticeKeyPillEl.style.display = 'none';
+      return;
+    }
+    this.latticeKeyPillEl.style.display = 'flex';
+    this.latticeKeyTextEl.textContent = text;
+  }
+
+  private formatClock(sec: number): string {
+    const mins = Math.floor(sec / 60);
+    const rem = sec - mins * 60;
+    return `${String(mins).padStart(2, '0')}:${rem.toFixed(1).padStart(4, '0')}`;
+  }
+
+  public updateSpaceTelemetry(
+    metrics: ObserverRelativityMetrics,
+    bbhPhase: BbhPhase,
+    geodesicFreeFall: boolean,
+    beacons: SpaceBeaconScreenPos[]
+  ): void {
+    if (!this.inSpaceMode) return;
+
+    this.spaceVelEl.textContent = `${metrics.beta.toFixed(3)}c`;
+    this.spaceVelEl.style.color =
+      metrics.beta > 0.85 ? '#d4b8ff' : metrics.beta > 0.45 ? '#8ef4ff' : '#ffe382';
+
+    this.spaceGammaEl.textContent = `γ = ${metrics.gamma.toFixed(2)}`;
+    const grDil = 1.0 / Math.max(0.05, metrics.lapseAlpha);
+    this.spaceGravDilEl.textContent = `GR 1/α = ${grDil.toFixed(2)}×`;
+
+    const fwdDopp = Math.sqrt((1 + metrics.beta) / Math.max(1e-4, 1 - metrics.beta)) / Math.max(0.05, metrics.lapseAlpha);
+    const beamD4 = Math.pow(fwdDopp, 4);
+    const beamStr = beamD4 >= 1000 ? `${(beamD4 / 1000).toFixed(1)}k×` : `${beamD4.toFixed(1)}×`;
+    this.spaceRedshiftEl.textContent = `z_g = ${metrics.gravRedshiftZ.toFixed(3)} · dt/dτ = ${metrics.timeDilationRate.toFixed(2)}× · Beam ${beamStr}`;
+    this.spaceRedshiftEl.style.color =
+      metrics.timeDilationRate >= 3.0 ? '#ffe08a' : metrics.timeDilationRate >= 1.5 ? '#9ef5ff' : '';
+    const twinDrift = Math.max(0, metrics.coordTime - metrics.properTime);
+    const driftStr = twinDrift >= 0.5 ? `  ·  Δt +${this.formatClock(twinDrift)}` : '';
+    this.spaceClockEl.textContent = `Yuki τ ${this.formatClock(metrics.properTime)}  ·  Coord t ${this.formatClock(metrics.coordTime)}${driftStr}`;
+
+    const strain = Math.hypot(metrics.gwStrainPlus, metrics.gwStrainCross);
+    this.spaceBbhEl.textContent = `BBH: ${bbhPhase.toUpperCase()} · h ${(strain * 1000).toFixed(1)}e-3`;
+    this.spaceBbhEl.classList.toggle('chirping', bbhPhase === 'chirp' || bbhPhase === 'merger');
+
+    this.spaceModeTagEl.textContent = geodesicFreeFall ? 'Pure GR Geodesic' : 'Inertial Assist';
+    this.spaceModeTagEl.classList.toggle('geodesic', geodesicFreeFall);
+
+    // Ergosphere / Event Horizon / Relativistic Regime Alert Banner
+    if (metrics.inErgosphere) {
+      this.spaceAlertEl.textContent = `⚡ INSIDE KERR ERGOSPHERE — Lense-Thirring Frame Dragging ${(metrics.frameDragSpeed * 100).toFixed(0)}% c!`;
+      this.spaceAlertEl.classList.add('visible');
+    } else if (metrics.nearHorizonWarning) {
+      this.spaceAlertEl.textContent = `⚠️ EXTREME SPACETIME CURVATURE — Strong Gravitational Time Dilation (${grDil.toFixed(1)}×) & Blueshift!`;
+      this.spaceAlertEl.classList.add('visible');
+    } else {
+      this.spaceAlertEl.classList.remove('visible');
+    }
+
+    // Update Relativistically-Aberrated Diegetic Space Beacons!
+    const hideBeacons = this.chatActive || this.modalOpen || this.zenHidden;
+    this.spaceBeaconsEl.style.opacity = hideBeacons ? '0' : '1';
+    for (const b of beacons) {
+      let el = this.beaconEls.get(b.id);
+      if (!el) {
+        el = document.createElement('div');
+        el.className = 'space-beacon';
+        el.innerHTML = `<span class="beacon-dot"></span><span class="beacon-text"><span class="beacon-name"></span><span class="beacon-sub"></span></span>`;
+        this.spaceBeaconsEl.appendChild(el);
+        this.beaconEls.set(b.id, el);
+      }
+      if (!b.visible) {
+        el.style.display = 'none';
+      } else {
+        el.style.display = 'flex';
+        el.style.left = `${(b.x * 100).toFixed(2)}%`;
+        el.style.top = `${(b.y * 100).toFixed(2)}%`;
+        (el.querySelector('.beacon-dot') as HTMLElement).style.background = b.color;
+        (el.querySelector('.beacon-dot') as HTMLElement).style.boxShadow = `0 0 10px ${b.color}`;
+        (el.querySelector('.beacon-name') as HTMLElement).textContent = b.label;
+        (el.querySelector('.beacon-sub') as HTMLElement).textContent = `${b.sublabel} · ${Math.round(b.distance)}u`;
+      }
+    }
   }
 }

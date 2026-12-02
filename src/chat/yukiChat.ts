@@ -79,6 +79,11 @@ export const WORLD_LANDMARKS: LandmarkDef[] = [
     description: 'palm-and-sakura-crowned coastal island hiding a glowing submerged underwater tunnel that leads into an enclosed air pocket with a calm cave pool and a champagne-gold NVIDIA DGX Spark computer sitting dry on a rock ledge',
     pos: new THREE.Vector3(-28, -3.5, 26),
   },
+  {
+    name: 'Relativity Wormhole Cave (Morris-Thorne Grotto)',
+    description: 'eastern sea-cave island with glowing blue-violet Cherenkov crystals framing a submerged archway into a grand basalt cavern housing a spherical ray-traced traversable Morris-Thorne wormhole leading straight into relativistic deep space',
+    pos: new THREE.Vector3(38, -3.0, 8),
+  },
 ];
 
 export const YUKI_SYSTEM_PROMPT = `You are Yuki, an irresistibly round, chubby, snow-white ringed seal swimming freely in a sunlit anime-style tropical Japanese ocean sanctuary.
@@ -338,6 +343,11 @@ export class YukiChatSession {
     this.syncedSealLineCounts.clear();
   }
 
+  public markContextDirty(): void {
+    this.contextDirty = true;
+    this.lastContextPos = null;
+  }
+
   public abort(): void {
     if (this.activeAbort) {
       this.activeAbort.abort();
@@ -407,7 +417,8 @@ export class YukiChatSession {
     recentEvent: string | undefined,
     handlers: StreamHandlers,
     otherSeals?: OtherSealLocation[],
-    sealMemories?: OtherSealMemory[]
+    sealMemories?: OtherSealMemory[],
+    customSceneContext?: string
   ): Promise<void> {
     this.abort();
     const controller = new AbortController();
@@ -418,7 +429,11 @@ export class YukiChatSession {
     const movedFar = !this.lastContextPos || this.lastContextPos.distanceTo(yukiPos) > 8.0;
     const prefixBlocks: string[] = [];
 
-    if (this.contextDirty || movedFar) {
+    if (customSceneContext) {
+      prefixBlocks.push(customSceneContext);
+      this.lastContextPos = yukiPos.clone();
+      this.contextDirty = false;
+    } else if (this.contextDirty || movedFar) {
       prefixBlocks.push(buildSpatialWorldContext(yukiPos, yukiForward, wildlifeSummary, recentEvent, otherSeals, 'Yuki'));
       this.lastContextPos = yukiPos.clone();
       this.contextDirty = false;

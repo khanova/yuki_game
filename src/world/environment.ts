@@ -7,9 +7,16 @@ import {
   SPARK_CAVE_Z,
   SPARK_CAVE_YAW,
 } from './sparkCave';
+import {
+  WORMHOLE_CAVE_X,
+  WORMHOLE_CAVE_Z,
+  WORMHOLE_CAVE_YAW,
+} from './wormholeCave';
 
 const CAVE_COS_YAW = Math.cos(SPARK_CAVE_YAW);
 const CAVE_SIN_YAW = Math.sin(SPARK_CAVE_YAW);
+const WH_COS_YAW = Math.cos(WORMHOLE_CAVE_YAW);
+const WH_SIN_YAW = Math.sin(WORMHOLE_CAVE_YAW);
 
 export const WORLD_SIZE = 440;
 
@@ -138,6 +145,27 @@ export function getSeabedHeight(x: number, z: number): number {
     if (shelfMask > 0.001) {
       h = h * (1 - shelfMask) + 0.75 * shelfMask;
     }
+  }
+
+  // Secret Relativity Wormhole Cave Sea-Mountain (38, 8):
+  // 1) Buttress deep foundation outside so rock skirt is rooted solidly into the seabed.
+  const whDx = x - WORMHOLE_CAVE_X;
+  const whDz = z - WORMHOLE_CAVE_Z;
+  const whDist = Math.hypot(whDx, whDz);
+  const whBaseMask = 1.0 - smoothstepJS(20.0, 30.0, whDist);
+  if (whBaseMask > 0.001 && h < -22.5) {
+    h = h * (1 - whBaseMask) + -22.5 * whBaseMask;
+  }
+  // 2) Carve a full 100%-weight deep seabed trough (-17.5m) beneath BOTH the vaulted cavern
+  //    AND the entire submerged entrance tunnel approach so ZERO sand EVER blocks the archway!
+  const wlx = whDx * WH_COS_YAW - whDz * WH_SIN_YAW;
+  const wlz = whDx * WH_SIN_YAW + whDz * WH_COS_YAW;
+  const whPoolMask = 1.0 - smoothstepJS(10.5, 19.5, whDist);
+  const whTunnelX = 1.0 - smoothstepJS(5.8, 12.5, Math.abs(wlx));
+  const whTunnelZ = smoothstepJS(1.5, 6.5, wlz) * (1.0 - smoothstepJS(23.5, 34.0, wlz));
+  const whBasinMask = Math.max(whPoolMask, whTunnelX * whTunnelZ);
+  if (whBasinMask > 0.001 && h > -17.5) {
+    h = h * (1 - whBasinMask) + -17.5 * whBasinMask;
   }
 
   // Gentle deep-ocean outer drop-off beyond playable radius 155m so horizon feels endless
@@ -432,8 +460,13 @@ export class OceanEnvironment {
       const rad = 6 + Math.sqrt(i) * 16.5;
       const x = Math.cos(ang) * rad;
       const z = Math.sin(ang) * rad;
-      // Only place underwater sunbeams where ocean is deep enough (and clear of the Secret Spark Cave mountain!)
-      if (getSeabedHeight(x, z) > -4.5 || Math.hypot(x - SPARK_CAVE_X, z - SPARK_CAVE_Z) < 27.5) continue;
+      // Only place underwater sunbeams where ocean is deep enough (and clear of both sea-cave mountains!)
+      if (
+        getSeabedHeight(x, z) > -4.5 ||
+        Math.hypot(x - SPARK_CAVE_X, z - SPARK_CAVE_Z) < 27.5 ||
+        Math.hypot(x - WORMHOLE_CAVE_X, z - WORMHOLE_CAVE_Z) < 26.5
+      )
+        continue;
       const mesh = new THREE.Mesh(beamGeo, beamMat);
       mesh.position.set(x, -12.5, z);
       mesh.quaternion.setFromAxisAngle(tiltAxis, -tiltAng);
@@ -555,8 +588,13 @@ export class OceanEnvironment {
       const x = g.x + Math.cos(ang) * rad;
       const z = g.z + Math.sin(ang) * rad;
       const y = getSeabedHeight(x, z);
-      // Only grow underwater with clearance below surface (and never inside the Secret Spark Cave mountain!)
-      if (y > -3.8 || Math.hypot(x - SPARK_CAVE_X, z - SPARK_CAVE_Z) < 27.0) continue;
+      // Only grow underwater with clearance below surface (and never inside either sea-cave mountain!)
+      if (
+        y > -3.8 ||
+        Math.hypot(x - SPARK_CAVE_X, z - SPARK_CAVE_Z) < 27.0 ||
+        Math.hypot(x - WORMHOLE_CAVE_X, z - WORMHOLE_CAVE_Z) < 26.0
+      )
+        continue;
 
       const maxH = Math.max(0.45, Math.min(2.05, (-y - 1.8) / 8.5));
       dummy.position.set(x, y - 0.15, z);
@@ -706,9 +744,10 @@ export class OceanEnvironment {
       return clone;
     };
 
-    // Keep clear exclusion zones around architectural landmarks & the Secret Spark Cave sea-mountain!
+    // Keep clear exclusion zones around architectural landmarks & both sea-cave mountains!
     const clearZones: Array<{ x: number; z: number; r: number }> = [
       { x: SPARK_CAVE_X, z: SPARK_CAVE_Z, r: 29.5 },
+      { x: WORMHOLE_CAVE_X, z: WORMHOLE_CAVE_Z, r: 28.0 },
     ];
     const isClearForFoliage = (x: number, z: number) =>
       clearZones.every((c) => Math.hypot(x - c.x, z - c.z) >= c.r);

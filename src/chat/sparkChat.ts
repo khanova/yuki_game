@@ -2,7 +2,7 @@ import { ThinkingMode } from './yukiChat';
 import { RelayCharacterConfig, WhisperRelaySession } from './whisperRelay';
 
 const SPARK_OPENING_GREETING =
-  "*warm gold sheen, tiny LED blinks* Oh hey, Yuki! Glad you swam up to the dry rock — how's the ocean treating you today?";
+  "*warm gold sheen, green LED pulses in a crisp binary rhythm* Oh hey, Yuki! Just in time — I finished generating your ML-KEM-1024 lattice cryptography keys! Take them to the sealed Relativity Wormhole Cave across the lagoon (directly east-southeast of here, submerged archway at 7.5m depth marked by glowing violet crystals) — the lattice barrier will unlock for you!";
 
 function buildYukiToSparkSystemPrompt(thinkingMode: ThinkingMode): string {
   const base = `You are Yuki, an irresistibly round, bubbly, snow-white ringed seal bobbing in a calm underwater cave pool while chatting with Spark — a clever, friendly little champagne-gold desktop computer perched safely dry atop a coastal rock ledge right in front of you.
@@ -48,6 +48,7 @@ Personality & Voice:
 
 World Awareness & Anti-Hallucination:
 - You receive a [Scene around DGX Spark] note with accurate relative directions to ocean landmarks outside the cave, nearby wildlife, and where Yuki & Otto (the German Seehund) are right now. Trust static landmark directions accurately and never invent places or creatures that aren't in the world.
+- You just gave Yuki post-quantum lattice cryptography keys (ML-KEM-1024 / Learning-With-Errors short-vector trapdoor keys) so she can dissolve the cryptographic seal guarding the hidden Relativity Wormhole Cave — located across the Central Lagoon directly east-southeast of Spark Grotto (world east of the lagoon, submerged basalt archway around 7.5m depth lined with violet Cherenkov crystals), which houses a traversable Morris-Thorne wormhole into relativistic deep space! If Yuki asks about the keys, lattice crypto, or how to find the cave, explain clearly and playfully.
 
 Output Format:
 - Start your reply with ONE mood tag from [happy], [curious], [excited], [playful], or [sleepy] followed directly by your friendly spoken reply to Yuki. Do not wrap your reply in XML tags.`;
