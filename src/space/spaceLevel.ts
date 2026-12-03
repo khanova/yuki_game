@@ -75,10 +75,16 @@ export class SpaceLevelManager {
   private pingOrigin = new THREE.Vector3();
   private pingEmitCoordTime = 0;
 
+  public readonly currentGwStrainMat = new THREE.Matrix3();
+
   private readonly tmpDir = new THREE.Vector3();
   private readonly tmpRight = new THREE.Vector3();
   private readonly tmpUp = new THREE.Vector3();
   private readonly tmpFwd = new THREE.Vector3();
+  private readonly tmpVel = new THREE.Vector3();
+  private readonly tmpPlumeBase = new THREE.Vector3();
+  private readonly tmpProjPt = new THREE.Vector3();
+  private readonly zeroVec = new THREE.Vector3(0, 0, 0);
   private readonly tmpCol = new THREE.Color();
 
   constructor() {
@@ -245,6 +251,25 @@ export class SpaceLevelManager {
     u.uWhThroat.value = physics.wormhole.throatRadius;
     u.uWhBound.value = physics.wormhole.boundingRadius;
 
+    // 5B. Two Geodesic Zima Blue Monolith Tile uniforms (non-falling GR orbits + local proper time!)
+    const z1 = physics.zimaTiles[0];
+    u.uZima1Pos.value.copy(z1.pos);
+    u.uZima1Vel.value.copy(z1.vel);
+    u.uZima1Normal.value.copy(z1.normal);
+    u.uZima1Right.value.copy(z1.right);
+    u.uZima1Up.value.copy(z1.up);
+    u.uZima1Half.value = z1.halfSize;
+    u.uZima1Tau.value = z1.properTime;
+
+    const z2 = physics.zimaTiles[1];
+    u.uZima2Pos.value.copy(z2.pos);
+    u.uZima2Vel.value.copy(z2.vel);
+    u.uZima2Normal.value.copy(z2.normal);
+    u.uZima2Right.value.copy(z2.right);
+    u.uZima2Up.value.copy(z2.up);
+    u.uZima2Half.value = z2.halfSize;
+    u.uZima2Tau.value = z2.properTime;
+
     // 6. Expanding light-speed radio sonar wave (strictly r(t) = c * (t_coord - t_emit) under time dilation!)
     if (this.pingActive) {
       const coordAge = Math.max(0, physics.coordTime - this.pingEmitCoordTime);
@@ -270,10 +295,10 @@ export class SpaceLevelManager {
         bestStar = st;
       }
     }
-    const yukiVel = metrics.betaVec.clone().multiplyScalar(C_LIGHT);
+    this.tmpVel.copy(metrics.betaVec).multiplyScalar(C_LIGHT);
     const starDopp = physics.computeExactDopplerFactor(
       yukiPos,
-      yukiVel,
+      this.tmpVel,
       metrics.lapseAlpha,
       bestStar.pos,
       bestStar.vel,
@@ -289,10 +314,10 @@ export class SpaceLevelManager {
     // Light 2: Warm-gold / blueshifted Kerr Black Hole accretion disk rim light!
     const kerrDopp = physics.computeExactDopplerFactor(
       yukiPos,
-      yukiVel,
+      this.tmpVel,
       metrics.lapseAlpha,
       physics.kerr.center,
-      new THREE.Vector3(),
+      this.zeroVec,
       0.86
     );
     this.kerrRimLight.target.position.copy(yukiPos);
@@ -305,10 +330,10 @@ export class SpaceLevelManager {
     // Light 3: Electric blue-violet accent from the Merging Binary Black Holes!
     const bbhDopp = physics.computeExactDopplerFactor(
       yukiPos,
-      yukiVel,
+      this.tmpVel,
       metrics.lapseAlpha,
       physics.bbh.center,
-      new THREE.Vector3(),
+      this.zeroVec,
       0.86
     );
     this.bbhAccentLight.target.position.copy(yukiPos);
@@ -320,7 +345,10 @@ export class SpaceLevelManager {
     const headFwd = this.tmpDir.set(0, 0.25, 1.35).applyQuaternion(yukiGroup.quaternion);
     this.helmetGlowLight.position.copy(yukiPos).add(headFwd);
 
-    // 8. Position & animate Twin Cherenkov Ion-Drive Plasma Exhaust Plumes right behind Yuki's PLSS nozzles!
+    // 8. Position & animate Twin Cherenkov Ion-Drive Plasma Exhaust Plumes right behind Yuki's PLSS nozzles
+    //    (applying exact retarded TT quadrupole GW tidal strain so nozzles stay flush on Yuki's backpack!)
+    physics.computeRetardedGwStrainMatrix3(yukiPos, this.currentGwStrainMat);
+
     this.plumeMat.uniforms.uTime.value = physics.properTime;
     this.plumeMat.uniforms.uThrust.value = 0.22 + yukiThrust * 1.1 + metrics.beta * 0.75;
     this.plumeMat.uniforms.uBeta.value = metrics.beta;
@@ -329,9 +357,9 @@ export class SpaceLevelManager {
 
     yukiGroup.updateMatrixWorld();
     const attachPlume = (mesh: THREE.Mesh, localX: number) => {
-      const localBase = new THREE.Vector3(localX, 0.69, -0.35);
-      localBase.applyMatrix4(yukiGroup.matrixWorld);
-      mesh.position.copy(localBase);
+      this.tmpPlumeBase.set(localX, 0.69, -0.35).applyMatrix4(yukiGroup.matrixWorld);
+      this.tmpPlumeBase.sub(yukiPos).applyMatrix3(this.currentGwStrainMat).add(yukiPos);
+      mesh.position.copy(this.tmpPlumeBase);
       mesh.quaternion.copy(yukiGroup.quaternion);
       mesh.scale.set(plumeRad, plumeRad, plumeLen);
     };
@@ -348,7 +376,7 @@ export class SpaceLevelManager {
     physics: RelativisticPhysicsEngine,
     metrics: ObserverRelativityMetrics
   ): SpaceBeaconScreenPos[] {
-    const obsVel = metrics.betaVec.clone().multiplyScalar(C_LIGHT);
+    this.tmpVel.copy(metrics.betaVec).multiplyScalar(C_LIGHT);
     const items: Array<{
       id: SpaceBeaconScreenPos['id'];
       label: string;
@@ -387,24 +415,23 @@ export class SpaceLevelManager {
     ];
 
     const out: SpaceBeaconScreenPos[] = [];
-    const projPt = new THREE.Vector3();
 
     for (const item of items) {
       const dopp = physics.computeExactDopplerFactor(
         camera.position,
-        obsVel,
+        this.tmpVel,
         metrics.lapseAlpha,
         item.pos,
-        new THREE.Vector3(),
+        this.zeroVec,
         1.0
       );
       // Place projected marker along the EXACT aberrated apparent direction!
-      projPt.copy(camera.position).addScaledVector(dopp.aberratedDir, 100.0);
-      projPt.project(camera);
+      this.tmpProjPt.copy(camera.position).addScaledVector(dopp.aberratedDir, 100.0);
+      this.tmpProjPt.project(camera);
 
-      const inFront = projPt.z >= -1.0 && projPt.z <= 1.0;
-      const sx = (projPt.x + 1.0) * 0.5;
-      const sy = (1.0 - projPt.y) * 0.5;
+      const inFront = this.tmpProjPt.z >= -1.0 && this.tmpProjPt.z <= 1.0;
+      const sx = (this.tmpProjPt.x + 1.0) * 0.5;
+      const sy = (1.0 - this.tmpProjPt.y) * 0.5;
       const onScreen = inFront && sx > 0.04 && sx < 0.96 && sy > 0.06 && sy < 0.90;
 
       out.push({

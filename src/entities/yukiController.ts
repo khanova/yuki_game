@@ -8,7 +8,9 @@ import { SparkCave } from '../world/sparkCave';
 import { WormholeCave } from '../world/wormholeCave';
 import { OceanParticles } from '../world/particles';
 import { YukiMood } from '../chat/yukiChat';
-import { RelativisticPhysicsEngine, ObserverRelativityMetrics, C_LIGHT } from '../space/relativityPhysics';
+import { RelativisticPhysicsEngine, ObserverRelativityMetrics } from '../space/relativityPhysics';
+import { animateYukiSkeleton } from './yukiSkeleton';
+import { stepYukiSpaceFlight, YukiSpaceFlightContext } from './yukiSpaceFlight';
 
 export interface YukiCallbacks {
   onBark: (pos: THREE.Vector3) => void;
@@ -41,6 +43,11 @@ export class YukiController {
 
   private modelRoot: THREE.Object3D | null = null;
   private spaceModelRoot: THREE.Object3D | null = null;
+  private readonly spaceGwGroup = new THREE.Group();
+  private readonly gwRotMat = new THREE.Matrix3();
+  private readonly gwRotMatT = new THREE.Matrix3();
+  private readonly gwTmpMat = new THREE.Matrix3();
+  private readonly gwLocalMat = new THREE.Matrix3();
   private oceanBones = new Map<string, THREE.Bone>();
   private oceanBoneRestRot = new Map<string, THREE.Euler>();
   private spaceBones = new Map<string, THREE.Bone>();
@@ -186,13 +193,31 @@ export class YukiController {
       }
     });
     this.spaceModelRoot.visible = false;
-    this.group.add(this.spaceModelRoot);
+    this.spaceGwGroup.matrixAutoUpdate = false;
+    this.spaceGwGroup.matrix.identity();
+    this.spaceGwGroup.add(this.spaceModelRoot);
+    this.group.add(this.spaceGwGroup);
 
     this.bones = this.oceanBones;
     this.boneRestRot = this.oceanBoneRestRot;
 
     this.group.rotation.order = 'YXZ';
     this.group.rotation.y = this.yawAngle;
+  }
+
+  /**
+   * Apply the local retarded-time 3D Transverse-Traceless (TT-gauge) quadrupole gravitational-wave
+   * strain tensor M_world = I + 0.5 * h^TT to Yuki's 3D spacesuit (volume-preserving, zero GC!).
+   */
+  public setSpaceGwStrainMatrix(worldStrainMat3: THREE.Matrix3): void {
+    if (!this.inSpaceMode) return;
+    this.group.updateMatrixWorld();
+    this.gwRotMat.setFromMatrix4(this.group.matrixWorld);
+    this.gwRotMatT.copy(this.gwRotMat).transpose();
+    this.gwTmpMat.multiplyMatrices(worldStrainMat3, this.gwRotMat);
+    this.gwLocalMat.multiplyMatrices(this.gwRotMatT, this.gwTmpMat);
+    this.spaceGwGroup.matrix.setFromMatrix3(this.gwLocalMat);
+    this.spaceGwGroup.matrixWorldNeedsUpdate = true;
   }
 
   /**
@@ -210,6 +235,8 @@ export class YukiController {
 
     if (this.modelRoot) this.modelRoot.visible = !inSpace;
     if (this.spaceModelRoot) this.spaceModelRoot.visible = inSpace;
+    this.spaceGwGroup.matrix.identity();
+    this.spaceGwGroup.matrixWorldNeedsUpdate = true;
     this.bones = inSpace ? this.spaceBones : this.oceanBones;
     this.boneRestRot = inSpace ? this.spaceBoneRestRot : this.oceanBoneRestRot;
 
@@ -762,14 +789,6 @@ export class YukiController {
     this.updateCamera(dt, camera, sparkCave, wormholeCave);
   }
 
-  /**
-   * Exact Special + General Relativistic 4-Velocity Flight Controller for Yuki in Space!
-   *
-   * Integrates spatial 4-velocity u = gamma * beta (guaranteeing |v| < c strictly,
-   * reaching up to 0.995c / gamma ~ 10 under Photon-Drive boost!), advances both
-   * Yuki's proper time dtau and universal coordinate time dt_coord = dtau * (gamma / alpha),
-   * applies genuine GR gravity & Kerr Lense-Thirring frame-dragging, and animates Spacesuit Yuki!
-   */
   public updateSpace(
     dtProper: number,
     camera: THREE.PerspectiveCamera,
@@ -782,316 +801,67 @@ export class YukiController {
       this.barrelRollTimer = Math.max(0, this.barrelRollTimer - dtProper);
     }
 
-    // Current 3-velocity v = c * u / gamma
-    let gamma = Math.sqrt(1.0 + this.fourVelSpatial.lengthSq());
-    this.velocity.copy(this.fourVelSpatial).multiplyScalar(C_LIGHT / gamma);
+    const ctx: YukiSpaceFlightContext = {
+      group: this.group,
+      position: this.position,
+      velocity: this.velocity,
+      forward: this.forward,
+      fourVelSpatial: this.fourVelSpatial,
+      camYaw: this.camYaw,
+      camPitch: this.camPitch,
+      camDistance: this.camDistance,
+      camPosSmooth: this.camPosSmooth,
+      camTargetSmooth: this.camTargetSmooth,
+      yawAngle: this.yawAngle,
+      pitchAngle: this.pitchAngle,
+      bankAngle: this.bankAngle,
+      barrelRollTimer: this.barrelRollTimer,
+      currentSpeed: this.currentSpeed,
+      isDashing: this.isDashing,
+      geodesicFreeFall: this.geodesicFreeFall,
+      spaceThrustLevel: this.spaceThrustLevel,
+      inChatMode: this.inChatMode,
+      activeControl: this.activeControl,
+      keys: this.keys,
+      rightMouseDown: this.rightMouseDown,
+      thrusterGlowMat: this.thrusterGlowMat,
+      animateSkeleton: (dt, t) => this.animateSkeleton(dt, t),
+    };
 
-    const field = physics.evalGravitationalField(this.position, this.velocity);
-
-    // Gather relativistic ion-drive / photon-drive controls
-    let moveFwd = 0;
-    let moveRight = 0;
-    let moveUp = 0;
-    let photonBoost = false;
-    let wantBrake = false;
-
-    if (this.inChatMode) {
-      // Gently hold position in space while chatting with Yuki inside her spacesuit!
-      this.fourVelSpatial.multiplyScalar(Math.exp(-3.6 * dtProper));
-      this.spaceThrustLevel = THREE.MathUtils.lerp(this.spaceThrustLevel, 0.08, 1.0 - Math.exp(-5.0 * dtProper));
-    } else if (this.activeControl) {
-      if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) moveFwd += 1;
-      if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) moveFwd -= 1;
-      if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) moveRight += 1;
-      if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) moveRight -= 1;
-      if (this.keys.has('Space') || this.keys.has('KeyQ')) moveUp += 1;
-      if (this.keys.has('KeyC') || this.keys.has('ControlLeft') || this.keys.has('ControlRight')) moveUp -= 1;
-      photonBoost = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.rightMouseDown;
-      wantBrake = this.keys.has('KeyX') || this.keys.has('KeyB');
-    }
-
-    const camFwd = new THREE.Vector3(
-      -Math.sin(this.camYaw) * Math.cos(this.camPitch),
-      -Math.sin(this.camPitch),
-      -Math.cos(this.camYaw) * Math.cos(this.camPitch)
-    ).normalize();
-    const camRight = new THREE.Vector3(Math.cos(this.camYaw), 0, -Math.sin(this.camYaw)).normalize();
-    const camUp = new THREE.Vector3().crossVectors(camRight, camFwd).normalize();
-
-    const wishDir = new THREE.Vector3();
-    wishDir.addScaledVector(camFwd, moveFwd);
-    wishDir.addScaledVector(camRight, moveRight);
-    wishDir.addScaledVector(camUp, moveUp);
-    const hasInput = wishDir.lengthSq() > 0.0001;
-    if (hasInput) wishDir.normalize();
-
-    // Update spatial 4-velocity u = gamma * beta via exact relativistic proper acceleration du/dtau = a_proper / c!
-    // Max |u| = 10.0 => beta_max = 10 / sqrt(101) = 0.99504c (gamma = 10.05!)
-    const maxU = 10.0;
-    const uMag = this.fourVelSpatial.length();
-
-    if (!this.inChatMode) {
-      if (wantBrake) {
-        this.fourVelSpatial.multiplyScalar(Math.exp(-4.8 * dtProper));
-        this.spaceThrustLevel = THREE.MathUtils.lerp(this.spaceThrustLevel, 0.85, 1.0 - Math.exp(-8.0 * dtProper));
-      } else if (hasInput) {
-        // Photon-Drive Boost (Shift) scales thrust up exponentially with gamma so reaching 0.995c feels exhilarating!
-        const properAccel = photonBoost ? 1.15 + uMag * 0.72 : 0.72;
-        this.fourVelSpatial.addScaledVector(wishDir, properAccel * dtProper);
-        // Gentle non-boost cruise cap (~0.42c) unless Shift Photon-Drive is engaged (which pushes all the way to 0.995c!)
-        const softCap = photonBoost ? maxU : Math.max(0.46, uMag);
-        if (this.fourVelSpatial.length() > softCap) {
-          this.fourVelSpatial.setLength(softCap);
-        }
-        this.spaceThrustLevel = THREE.MathUtils.lerp(
-          this.spaceThrustLevel,
-          photonBoost ? 1.25 : 0.72,
-          1.0 - Math.exp(-7.0 * dtProper)
-        );
-      } else {
-        if (!this.geodesicFreeFall) {
-          // Smooth inertial damper when releasing keys in Assist mode (still keeps relativistic cruising smooth!)
-          this.fourVelSpatial.multiplyScalar(Math.exp(-0.95 * dtProper));
-        }
-        this.spaceThrustLevel = THREE.MathUtils.lerp(this.spaceThrustLevel, 0.10, 1.0 - Math.exp(-5.0 * dtProper));
-      }
-
-      // Apply General Relativistic gravity + Kerr Lense-Thirring frame-dragging to 4-velocity!
-      // In Pure GR Geodesic mode (G): 100% unmodified GR acceleration!
-      // In Inertial Assist mode: spacesuit station-keeping auto-counters steep radial infall pull near horizons
-      // when hovering hands-off so Yuki can safely hover right inside Kerr's ergosphere (GR 1/alpha = 3x-6x)
-      // to witness strong Gravitational Time Dilation & Blueshift!
-      if (this.geodesicFreeFall) {
-        this.fourVelSpatial.addScaledVector(field.gravAccel, (1.0 / C_LIGHT) * dtProper);
-      } else if (hasInput) {
-        const assistAccel = field.gravAccel.clone();
-        const maxAssistPull = C_LIGHT * 0.22;
-        if (assistAccel.length() > maxAssistPull) {
-          assistAccel.setLength(maxAssistPull);
-        }
-        this.fourVelSpatial.addScaledVector(assistAccel, (0.28 / C_LIGHT) * dtProper);
-      } else {
-        // Active station-keeping damper holds hover cleanly inside strong gravity wells!
-        this.fourVelSpatial.multiplyScalar(Math.exp(-2.4 * dtProper));
-      }
-
-      // Strictly enforce Einstein speed limit |v| < c (|u| <= maxU -> beta <= 0.99504c)!
-      if (this.fourVelSpatial.length() > maxU) {
-        this.fourVelSpatial.setLength(maxU);
-      }
-    }
-
-    // Recompute exact Lorentz factor gamma, 3-velocity v, and combined SR + GR time dilation dt_coord / dtau!
-    gamma = Math.sqrt(1.0 + this.fourVelSpatial.lengthSq());
-    this.velocity.copy(this.fourVelSpatial).multiplyScalar(C_LIGHT / gamma);
-    const beta = this.fourVelSpatial.length() / gamma;
-    this.currentSpeed = this.velocity.length();
-    this.isDashing = photonBoost && hasInput;
-
-    // Exact combined Special & General Relativistic Time Dilation: dt_coord = dtau * (gamma / alpha)!
-    // Up to 36x combined SR + GR dilation while preserving sub-stepped RK4 stability!
-    const rawRate = gamma / Math.max(0.05, field.lapseAlpha);
-    const dtCoord = dtProper * Math.min(rawRate, 36.0);
-
-    physics.properTime += dtProper;
-    physics.stepCosmos(dtCoord);
-
-    // Exact relativistic worldline displacement: dx = v * dt_coord = (gamma * v / alpha) * dtau!
-    // Respects Lorentz length contraction & time dilation identically (dx / dt_coord === v)!
-    this.position.addScaledVector(this.velocity, dtCoord);
-
-    // Keep Yuki clear of the 3 stars' glowing photospheres (gentle radiative bounce!)
-    for (const st of physics.stars) {
-      const dx = this.position.x - st.pos.x;
-      const dy = this.position.y - st.pos.y;
-      const dz = this.position.z - st.pos.z;
-      const dist = Math.hypot(dx, dy, dz);
-      const minR = st.radius + 2.4;
-      if (dist < minR && dist > 1e-4) {
-        const push = minR / dist;
-        this.position.set(st.pos.x + dx * push, st.pos.y + dy * push, st.pos.z + dz * push);
-        this.fourVelSpatial.multiplyScalar(0.5);
-      }
-    }
-
-    // Generous cosmic sector boundary (radius 2200u) giving full room for Lorentz-contracted 0.99c cruising!
-    const sectorDist = this.position.length();
-    if (sectorDist > 2200) {
-      this.position.multiplyScalar(2200 / sectorDist);
-    }
-
-    // Smooth zero-G spacesuit orientation aligning Yuki's nose with thrust/velocity!
-    const steerVec = hasInput ? wishDir : this.velocity;
-    if (!this.inChatMode && steerVec.lengthSq() > 0.04) {
-      const targetYaw = Math.atan2(steerVec.x, steerVec.z);
-      let dyaw = targetYaw - this.yawAngle;
-      while (dyaw > Math.PI) dyaw -= Math.PI * 2;
-      while (dyaw < -Math.PI) dyaw += Math.PI * 2;
-      this.yawAngle += dyaw * (1.0 - Math.exp(-5.4 * dtProper));
-
-      const targetBank = THREE.MathUtils.clamp(-dyaw * 1.05, -0.62, 0.62);
-      this.bankAngle = THREE.MathUtils.lerp(this.bankAngle, targetBank, 1.0 - Math.exp(-5.5 * dtProper));
-
-      const horiz = Math.hypot(steerVec.x, steerVec.z);
-      const targetPitch = -Math.atan2(steerVec.y, Math.max(horiz, 0.35));
-      this.pitchAngle = THREE.MathUtils.lerp(
-        this.pitchAngle,
-        THREE.MathUtils.clamp(targetPitch, -1.15, 1.15),
-        1.0 - Math.exp(-5.2 * dtProper)
-      );
-    } else {
-      this.bankAngle = THREE.MathUtils.lerp(this.bankAngle, 0, 1.0 - Math.exp(-3.0 * dtProper));
-      this.pitchAngle = THREE.MathUtils.lerp(this.pitchAngle, -0.04, 1.0 - Math.exp(-3.0 * dtProper));
-    }
-
-    const rollSpin =
-      this.barrelRollTimer > 0
-        ? Math.sin((1.0 - this.barrelRollTimer / 0.75) * Math.PI * 0.5) * Math.PI * 2
-        : 0;
-
-    this.group.position.copy(this.position);
-    this.group.rotation.set(this.pitchAngle, this.yawAngle, this.bankAngle + rollSpin, 'YXZ');
-    this.forward.set(0, 0, 1).applyEuler(this.group.rotation).normalize();
-
-    // Pulse spacesuit Cherenkov thruster emissive glow with thrust & relativistic speed!
-    if (this.thrusterGlowMat) {
-      this.thrusterGlowMat.emissiveIntensity = 1.4 + this.spaceThrustLevel * 2.2 + beta * 3.0;
-      this.thrusterGlowMat.emissive.setHSL(0.54 + beta * 0.16, 0.92, 0.62);
-    }
-
-    // Animate Spacesuit Yuki's 15-bone rig (gentle zero-G floating & flipper attitude steering!)
-    this.animateSkeleton(dtProper, physics.properTime);
-
-    // Space third-person orbit camera (no seabed clamp, smooth dynamic FOV kick at near-c!)
-    this.updateSpaceCamera(dtProper, camera, beta);
-
-    const metrics = physics.computeObserverMetrics(this.position, this.velocity);
-    return { metrics, dtCoord };
-  }
-
-  private updateSpaceCamera(dt: number, camera: THREE.PerspectiveCamera, beta: number): void {
-    let desiredTarget: THREE.Vector3;
-    let desiredPos: THREE.Vector3;
-
-    if (this.inChatMode) {
-      const fwdH = new THREE.Vector3(Math.sin(this.yawAngle), 0, Math.cos(this.yawAngle)).normalize();
-      const rightH = new THREE.Vector3(Math.cos(this.yawAngle), 0, -Math.sin(this.yawAngle)).normalize();
-      desiredTarget = this.position.clone().addScaledVector(fwdH, 0.55).add(new THREE.Vector3(0, -0.18, 0));
-      desiredPos = this.position
-        .clone()
-        .addScaledVector(fwdH, 2.75)
-        .addScaledVector(rightH, 0.78)
-        .add(new THREE.Vector3(0, 0.34, 0));
-    } else {
-      desiredTarget = this.position.clone().add(new THREE.Vector3(0, 0.45, 0));
-      desiredTarget.addScaledVector(this.forward, 1.2);
-      const offset = new THREE.Vector3(
-        Math.sin(this.camYaw) * Math.cos(this.camPitch),
-        Math.sin(this.camPitch),
-        Math.cos(this.camYaw) * Math.cos(this.camPitch)
-      ).multiplyScalar(this.camDistance);
-      desiredPos = desiredTarget.clone().add(offset);
-    }
-
-    const posRate = this.inChatMode ? 5.5 : 9.0;
-    const tgtRate = this.inChatMode ? 6.5 : 11.0;
-    this.camPosSmooth.lerp(desiredPos, 1.0 - Math.exp(-posRate * dt));
-    this.camTargetSmooth.lerp(desiredTarget, 1.0 - Math.exp(-tgtRate * dt));
-
-    camera.position.copy(this.camPosSmooth);
-    camera.lookAt(this.camTargetSmooth);
-
-    // Keep base FOV crisp (58° -> 66° slightly wider at relativistic speeds; real aberration happens in the ray-tracer!)
-    const targetFov = this.inChatMode ? 46 : 58 + beta * 8.0;
-    if (Math.abs(camera.fov - targetFov) > 0.05) {
-      camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, 1.0 - Math.exp(-5.0 * dt));
-      camera.updateProjectionMatrix();
-    }
+    const res = stepYukiSpaceFlight(ctx, dtProper, camera, physics);
+    this.yawAngle = ctx.yawAngle;
+    this.pitchAngle = ctx.pitchAngle;
+    this.bankAngle = ctx.bankAngle;
+    this.currentSpeed = ctx.currentSpeed;
+    this.isDashing = ctx.isDashing;
+    this.spaceThrustLevel = ctx.spaceThrustLevel;
+    return res;
   }
 
   private animateSkeleton(dt: number, time: number): void {
-    const speedNorm = THREE.MathUtils.clamp(this.currentSpeed / 11.0, 0.0, 1.6);
-    const targetFreq = this.isDashing ? 9.8 : 3.2 + speedNorm * 4.2;
-    this.smoothedSwimFreq = THREE.MathUtils.lerp(this.smoothedSwimFreq, targetFreq, 1.0 - Math.exp(-6.5 * dt));
-    this.swimPhase += dt * this.smoothedSwimFreq;
-
-    const amp = this.isAirborne ? 0.14 : 0.08 + speedNorm * 0.18;
-    const ph = this.swimPhase;
-
-    const setRot = (name: string, rx: number, ry: number, rz: number) => {
-      const b = this.bones.get(name);
-      const rest = this.boneRestRot.get(name);
-      if (!b || !rest) return;
-      b.rotation.set(rest.x + rx, rest.y + ry, rest.z + rz);
+    const skel = {
+      bones: this.bones,
+      boneRestRot: this.boneRestRot,
+      currentSpeed: this.currentSpeed,
+      isDashing: this.isDashing,
+      isAirborne: this.isAirborne,
+      pitchAngle: this.pitchAngle,
+      bankAngle: this.bankAngle,
+      happySquintTimer: this.happySquintTimer,
+      inChatMode: this.inChatMode,
+      chatActivity: this.chatActivity,
+      chatMood: this.chatMood,
+      hasEncounterPartner: this.encounterPartnerPos !== null,
+      swimPhase: this.swimPhase,
+      smoothedSwimFreq: this.smoothedSwimFreq,
+      blinkTimer: this.blinkTimer,
+      blinkAmount: this.blinkAmount,
     };
-
-    // Authentic traveling lateral & gentle dorsal seal undulation down the spine!
-    let headRx = -this.pitchAngle * 0.14 + (this.happySquintTimer > 0 ? -0.18 : 0);
-    let headRy = -this.bankAngle * 0.42;
-    let headRz = 0;
-    let extraFlip = 0;
-
-    if (this.inChatMode) {
-      // Attentive cute portrait/two-seal animations while pondering, listening, or chatting!
-      if (this.chatActivity === 'thinking') {
-        headRz = 0.22 + Math.sin(time * 2.4) * 0.06; // adorable inquisitive head tilt!
-        headRx = -0.10 + Math.sin(time * 1.9) * 0.04;
-        headRy = Math.sin(time * 1.3) * 0.12;
-      } else if (this.chatActivity === 'speaking') {
-        headRx = Math.sin(time * 7.2) * 0.09 - 0.04; // cheerful talking bob/nod
-        headRy = Math.sin(time * 2.8) * 0.14;
-        headRz = Math.sin(time * 3.1) * 0.08;
-        extraFlip = 0.26; // enthusiastic front-flipper wiggles!
-      } else if (this.chatActivity === 'listening') {
-        headRz = -0.16 + Math.sin(time * 1.8) * 0.05; // attentive curious tilt listening to Otto!
-        headRx = -0.05 + Math.sin(time * 1.4) * 0.03;
-        headRy = Math.sin(time * 1.1) * 0.08;
-      } else {
-        headRx = Math.sin(time * 1.7) * 0.04 - 0.04;
-        headRy = (this.encounterPartnerPos ? 0.0 : 0.14) + Math.sin(time * 1.1) * 0.06;
-      }
-      if (this.chatMood === 'curious') {
-        headRz += 0.18;
-      }
-    }
-
-    setRot('chest', Math.sin(ph) * 0.03 * speedNorm, Math.sin(ph - 0.3) * amp * 0.28, 0);
-    setRot('neck', -this.pitchAngle * 0.18 + Math.sin(time * 2.0) * 0.03, -this.bankAngle * 0.35 + Math.sin(ph - 0.1) * amp * 0.18 + headRy * 0.35, headRz * 0.35);
-    setRot('head', headRx, headRy, headRz);
-
-    setRot('spine1', Math.sin(ph - 0.9) * amp * 0.22, Math.sin(ph - 1.0) * amp * 0.72, 0);
-    setRot('spine2', Math.sin(ph - 1.7) * amp * 0.28, Math.sin(ph - 1.8) * amp * 0.95, 0);
-    setRot('tailBase', Math.sin(ph - 2.4) * amp * 0.25, Math.sin(ph - 2.5) * amp * 1.15, 0);
-
-    // Hind flippers sculling gracefully side-to-side with subtle phase lag!
-    const hindSweep = Math.sin(ph - 3.0) * (0.24 + speedNorm * 0.28);
-    setRot('leftHindFlipper', 0.08 * Math.cos(ph - 2.6), hindSweep + 0.12, 0);
-    setRot('rightHindFlipper', 0.08 * Math.cos(ph - 2.6), hindSweep - 0.12, 0);
-
-    // Front flippers: graceful paddling strokes when cruising, sleekly swept back during Hydro-Dash,
-    // or cheerful wiggling while chatting!
-    const dashTuck = this.isDashing ? 0.58 : 0.0;
-    const stroke = Math.sin(ph * (this.chatActivity === 'speaking' ? 1.8 : 0.85)) * (0.22 + speedNorm * 0.18 + extraFlip) * (1.0 - dashTuck * 0.6);
-    const flap = Math.cos(ph * (this.chatActivity === 'speaking' ? 1.8 : 0.85)) * (0.14 + speedNorm * 0.14 + extraFlip * 0.8) * (1.0 - dashTuck * 0.5);
-    setRot('leftFlipper1', flap * 0.4, -dashTuck - stroke * 0.65, -flap - this.bankAngle * 0.25);
-    setRot('leftFlipper2', 0, -stroke * 0.45 - dashTuck * 0.2, -flap * 0.55);
-    setRot('rightFlipper1', flap * 0.4, dashTuck + stroke * 0.65, flap - this.bankAngle * 0.25);
-    setRot('rightFlipper2', 0, stroke * 0.45 + dashTuck * 0.2, flap * 0.55);
-
-    // Adorable natural periodic eye blinking + happy squints when barking!
-    this.blinkTimer -= dt;
-    if (this.blinkTimer <= 0) {
-      this.blinkTimer = 2.6 + Math.random() * 3.4;
-      this.blinkAmount = 1.0;
-    }
-    if (this.blinkAmount > 0) {
-      this.blinkAmount = Math.max(0, this.blinkAmount - dt * 5.8);
-    }
-    const blinkClose = Math.sin(this.blinkAmount * Math.PI);
-    const happyClose = this.happySquintTimer > 0 ? 0.88 : 0.0;
-    const lidRot = Math.max(blinkClose, happyClose) * 1.12;
-    setRot('eyelidL', lidRot, 0, 0);
-    setRot('eyelidR', lidRot, 0, 0);
+    animateYukiSkeleton(skel, dt, time);
+    this.swimPhase = skel.swimPhase;
+    this.smoothedSwimFreq = skel.smoothedSwimFreq;
+    this.blinkTimer = skel.blinkTimer;
+    this.blinkAmount = skel.blinkAmount;
   }
 
   private updateCamera(

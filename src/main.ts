@@ -20,14 +20,16 @@ import { NpcSeal, OTTO_SEEHUND_PROFILE } from './entities/npcSeal';
 import { MarineLifeManager } from './entities/marineLife';
 import { AudioManager } from './audio/audioManager';
 import { GameHUD, GraphicsPreset } from './ui/hud';
-import { YukiChatSession, describeShortDirection, describeRelativeDirection } from './chat/yukiChat';
+import { YukiChatSession, describeShortDirection } from './chat/yukiChat';
 import { createOttoRelaySession } from './chat/sealEncounterChat';
 import { createSparkRelaySession } from './chat/sparkChat';
 import { WhisperRelaySession } from './chat/whisperRelay';
+import { createGameChatUI } from './chat/chatCoordinator';
 import { YukiChatUI } from './ui/chatUI';
 import { RelativisticPhysicsEngine, ObserverRelativityMetrics } from './space/relativityPhysics';
 import { SpaceLevelManager } from './space/spaceLevel';
 import { WormholeTransitionOverlay } from './space/wormholeTransition';
+import { applyViewPreset } from './viewPresets';
 
 async function initGame() {
   const container = document.getElementById('game-container')!;
@@ -234,254 +236,27 @@ async function initGame() {
   });
   hud.setGpuName(gpuName);
 
-  chatUI = new YukiChatUI(hudRoot, chatSession, {
-    onOpenSolo: () => {
-      chatActive = true;
-      hud.setChatActive(true);
-      yuki.setControlActive(false);
-      yuki.enterChatMode();
-      audio.playSealBark();
-    },
-    onOpenRelay: (relay) => {
-      chatActive = true;
-      hud.setChatActive(true);
-      yuki.setControlActive(false);
-      if (relay === encounterSession) {
-        const pose = otto.computeMeetingPose(yuki.position);
-        otto.enterConversation(pose.npcTargetPos, pose.npcTargetYaw);
-        yuki.enterSealEncounter(pose.yukiTargetPos, pose.yukiTargetYaw, otto.position, camera.position);
-        yuki.recordEvent('You swam up to meet Otto, a friendly German Seehund wearing a navy sailor cap!');
-      } else if (relay === sparkSession) {
-        const pose = sparkCave.computeChatPose();
-        yuki.enterObjectChat(pose.yukiAnchorPos, pose.yukiTargetYaw, pose.camPos, pose.camTarget);
-        sparkCave.setActivity('idle');
-        if (!wormholeCave.hasLatticeKey) {
-          wormholeCave.grantLatticeKeys(false);
-          audio.playLatticeKeyGranted();
-          hud.showSealEchoToast(
-            '🔑 DGX Spark gave you ML-KEM-1024 Lattice Crypto Keys! Wormhole Cave located east-southeast across the lagoon (↓7.5m arch).'
-          );
-          yuki.recordEvent(
-            'DGX Spark just generated ML-KEM-1024 post-quantum lattice cryptography keys for you and told you the secret Relativity Wormhole Cave is directly east-southeast across the Central Lagoon at 7.5m depth!'
-          );
-        } else {
-          yuki.recordEvent('You surfaced inside the secret Spark Grotto cave to chat with the dry champagne-gold DGX Spark!');
-        }
-      }
-      audio.playSealBark();
-    },
-    onClose: (_mode, relay) => {
-      chatActive = false;
-      hud.setChatActive(false);
-      if (relay === encounterSession) {
-        otto.exitConversation();
-      } else if (relay === sparkSession) {
-        sparkCave.setActivity('idle');
-      }
-      yuki.exitChatMode();
-      if (gameStarted && !modalPaused) {
-        yuki.setControlActive(true);
-      }
-    },
-    onSendSoloMessage: (text: string) => {
-      chatUI.beginReply();
-      yuki.setChatActivity('thinking', 'curious');
-
-      const wildlifeSummary = marineLife.getNearbyWildlifeSummary(yuki.position);
-      const recentEvent = yuki.getRecentEvent();
-      const otherCharacters = [
-        {
-          name: `${otto.profile.name} (${otto.profile.title})`,
-          description: 'friendly German North Sea harbor seal wearing a navy sailor cap, swimming freely around the sanctuary',
-          pos: otto.position,
-        },
-        {
-          name: 'DGX Spark',
-          description: 'friendly champagne-gold desktop computer sitting dry on a rock ledge inside the hidden Spark Grotto cave',
-          pos: sparkCave.sparkWorldPos,
-        },
-      ];
-      const characterMemories = relaySessions.map((s) => s.getMemoryRecord());
-      let startedSpeaking = false;
-
-      let customSpaceContext: string | undefined;
-      if (inSpaceLevel) {
-        const m = lastSpaceMetrics ?? physics.computeObserverMetrics(yuki.position, yuki.velocity);
-        const kerrDir = describeRelativeDirection(yuki.position, yuki.forward, physics.kerr.center);
-        const starsDir = describeRelativeDirection(yuki.position, yuki.forward, physics.starsBarycenter);
-        const bbhDir = describeRelativeDirection(yuki.position, yuki.forward, physics.bbh.center);
-        const whDir = describeRelativeDirection(yuki.position, yuki.forward, physics.wormhole.center);
-        customSpaceContext = [
-          `[Scene around Yuki — Relativistic Space Level]:`,
-          `You swam through the Morris-Thorne traversable wormhole and are now floating inside your adorable pressurized EVA seal spacesuit in curved relativistic spacetime!`,
-          `Live Einstein telemetry: speed = ${(m.beta * 100).toFixed(1)}% speed of light (γ = ${m.gamma.toFixed(2)}), gravitational lapse α = ${m.lapseAlpha.toFixed(3)} (gravitational redshift z_g = ${m.gravRedshiftZ.toFixed(3)}, time dilation dt/dτ = ${m.timeDilationRate.toFixed(2)}×), Yuki proper clock = ${m.properTime.toFixed(1)}s vs coordinate clock = ${m.coordTime.toFixed(1)}s.`,
-          `Nearby General Relativity wonders:`,
-          `- Spinning Kerr Black Hole (a* = 0.96, asymmetric Doppler-beamed accretion disk & frame-dragging ergosphere): ${kerrDir}`,
-          `- Large Non-Collapsing 3-Body Star System (Rigel-A blue giant, Sol-B golden star, Antares-C crimson giant obeying 1PN Einstein-Infeld-Hoffmann equations): ${starsDir}`,
-          `- Two Merging Binary Black Holes (currently in ${physics.bbh.phase} phase, radiating quadrupole gravitational waves): ${bbhDir}`,
-          `- Two fixed monumental Zima Blue (#16B4F1) ceramic pool-tile squares floating behind the Kerr Black Hole and the Merging Binary Black Holes — with a little white pool-cleaning robot peacefully gliding back and forth scrubbing the Zima Blue tiles behind the merging black holes!`,
-          `- Return Morris-Thorne Traversable Wormhole back to the Ocean Sanctuary Cave: ${whDir}`,
-          recentEvent ? `Recent moment: ${recentEvent}` : '',
-        ]
-          .filter(Boolean)
-          .join('\n');
-      }
-
-      void chatSession.sendMessage(
-        text,
-        yuki.position,
-        yuki.forward,
-        wildlifeSummary,
-        recentEvent,
-        {
-          onThoughtDelta: (thoughts) => {
-            chatUI.updateThoughts(thoughts);
-          },
-          onContentDelta: (cleanText, mood) => {
-            if (!startedSpeaking && cleanText.trim().length > 0) {
-              startedSpeaking = true;
-              if (inSpaceLevel) audio.playHelmetSealBark();
-              else audio.playSealBark();
-            }
-            yuki.setChatActivity('speaking', mood);
-            chatUI.updateContent(cleanText, mood);
-          },
-          onDone: (turn) => {
-            yuki.setChatActivity('idle', turn.mood ?? 'happy');
-            chatUI.finishReply(turn);
-          },
-          onError: (errMsg) => {
-            yuki.setChatActivity('idle', 'neutral');
-            chatUI.showError(errMsg);
-          },
-        },
-        otherCharacters,
-        characterMemories,
-        customSpaceContext
-      );
-    },
-    onSendRelayWhisper: (relay, whisperText) => {
-      const yukiWildlifeSummary = marineLife.getNearbyWildlifeSummary(yuki.position);
-      const isOtto = relay === encounterSession;
-      const isSpark = relay === sparkSession;
-
-      const npcPos = isSpark ? sparkCave.sparkWorldPos : otto.position;
-      const npcForward = isSpark ? sparkCave.sparkForward : otto.forward;
-      const npcWildlifeSummary = marineLife.getNearbyWildlifeSummary(isSpark ? sparkCave.center : otto.position);
-
-      const yukiOtherCharacters = [
-        {
-          name: relay.theme.npcSpeakerLabel,
-          description: isSpark
-            ? 'friendly champagne-gold desktop computer sitting dry atop the coastal rock ledge right in front of you inside the sea-cave air pocket'
-            : 'friendly German North Sea harbor seal wearing a navy sailor cap, facing you right now',
-          pos: npcPos,
-        },
-      ];
-      const npcOtherCharacters = [
-        {
-          name: 'Yuki',
-          description: isSpark
-            ? 'adorable super-round snow-white ringed seal floating in the calm cave pool right in front of your dry rock ledge'
-            : 'adorable super-round snow-white ringed seal facing you right now',
-          pos: yuki.position,
-        },
-        ...(isSpark
-          ? [
-              {
-                name: `${otto.profile.name} (${otto.profile.title})`,
-                description: 'friendly German North Sea harbor seal wearing a navy sailor cap swimming outside in the ocean',
-                pos: otto.position,
-              },
-            ]
-          : [
-              {
-                name: 'DGX Spark',
-                description: 'friendly champagne-gold computer perched dry inside the hidden underwater sea-cave island',
-                pos: sparkCave.sparkWorldPos,
-              },
-            ]),
-      ];
-
-      let yukiStartedSpeaking = false;
-      let npcStartedSpeaking = false;
-
-      void relay.sendWhisperToYuki(
-        whisperText,
-        chatSession.thinkingMode,
-        {
-          yukiPos: yuki.position,
-          yukiForward: yuki.forward,
-          yukiWildlifeSummary,
-          yukiOtherCharacters,
-          npcPos,
-          npcForward,
-          npcWildlifeSummary,
-          npcOtherCharacters,
-        },
-        {
-          onYukiStart: () => {
-            chatUI.beginRelayYukiStage();
-            yuki.setChatActivity('thinking', 'curious');
-            if (isOtto) otto.setConversationActivity('listening', 'curious');
-            if (isSpark) sparkCave.setActivity('idle');
-          },
-          onYukiThoughtDelta: (thoughts) => {
-            chatUI.updateThoughts(thoughts);
-          },
-          onYukiDelta: (cleanText, mood) => {
-            if (!yukiStartedSpeaking && cleanText.trim().length > 0) {
-              yukiStartedSpeaking = true;
-              audio.playSealBark();
-            }
-            yuki.setChatActivity('speaking', mood);
-            if (isOtto) otto.setConversationActivity('listening', 'curious');
-            if (isSpark) sparkCave.setActivity('idle');
-            chatUI.updateRelayYukiDelta(cleanText);
-          },
-          onYukiDone: (entry) => {
-            yuki.setChatActivity('listening', 'curious');
-            chatUI.finishRelayYukiStage(entry);
-          },
-          onNpcStart: () => {
-            chatUI.beginRelayNpcStage();
-            yuki.setChatActivity('listening', 'curious');
-            if (isOtto) otto.setConversationActivity('listening', 'curious');
-            if (isSpark) sparkCave.setActivity('thinking');
-          },
-          onNpcDelta: (cleanText, mood) => {
-            if (!npcStartedSpeaking && cleanText.trim().length > 0) {
-              npcStartedSpeaking = true;
-              if (isOtto) audio.playSealBark();
-              else if (isSpark) audio.playSparkChime();
-            }
-            yuki.setChatActivity('listening', mood);
-            if (isOtto) otto.setConversationActivity('speaking', mood);
-            if (isSpark) sparkCave.setActivity('speaking');
-            chatUI.updateRelayNpcDelta(cleanText);
-          },
-          onNpcDone: (_entry) => {
-            yuki.setChatActivity('idle', 'happy');
-            if (isOtto) otto.setConversationActivity('idle', 'happy');
-            if (isSpark) sparkCave.setActivity('idle');
-            chatUI.finishRelayTurn();
-          },
-          onError: (errMsg) => {
-            yuki.setChatActivity('idle', 'neutral');
-            if (isOtto) otto.setConversationActivity('idle', 'neutral');
-            if (isSpark) sparkCave.setActivity('idle');
-            chatUI.showError(errMsg);
-          },
-        }
-      );
-    },
-    onResetMemory: (_mode, relay) => {
-      yuki.setChatActivity('idle', 'happy');
-      if (relay === encounterSession) {
-        otto.setConversationActivity('idle', 'happy');
-      } else if (relay === sparkSession) {
-        sparkCave.setActivity('idle');
-      }
+  chatUI = createGameChatUI({
+    hudRoot,
+    camera,
+    audio,
+    hud,
+    sparkCave,
+    wormholeCave,
+    physics,
+    chatSession,
+    encounterSession,
+    sparkSession,
+    relaySessions,
+    getYuki: () => yuki,
+    getOtto: () => otto,
+    getMarineLife: () => marineLife,
+    getGameStarted: () => gameStarted,
+    getModalPaused: () => modalPaused,
+    getInSpaceLevel: () => inSpaceLevel,
+    getLastSpaceMetrics: () => lastSpaceMetrics,
+    setChatActive: (active) => {
+      chatActive = active;
     },
   });
 
@@ -711,79 +486,16 @@ async function initGame() {
   window.addEventListener('keydown', unlockAudioOnce, { once: true });
 
   // Optional direct view preset via URL query param (?view=wormhole | locked-cave | space | kerr | bbh | stars | relspeed)
-  const viewParam = new URLSearchParams(window.location.search).get('view');
-  if (viewParam) {
-    const startOverlay = document.getElementById('title-overlay');
-    const hudLayer = document.getElementById('hud-layer');
-    if (startOverlay) startOverlay.classList.add('hidden');
-    if (hudLayer) hudLayer.style.display = 'block';
-    gameStarted = true;
-    yuki.setControlActive(true);
-
-    if (viewParam === 'wormhole') {
-      wormholeCave.grantLatticeKeys(true);
-      const p = wormholeCave.localToWorld(0, 5.4);
-      const targetYaw = Math.atan2(
-        wormholeCave.wormholeWorldPos.x - p.x,
-        wormholeCave.wormholeWorldPos.z - p.z
-      );
-      yuki.setSpaceMode(false, new THREE.Vector3(p.x, -8.2, p.z), targetYaw);
-      aimCameraAt(wormholeCave.wormholeWorldPos);
-      yuki.camPitch = 0.04;
-    } else if (viewParam === 'locked-cave') {
-      // Outside the grand submerged Wormhole Cave archway showing the locked Post-Quantum Lattice Seal!
-      const p = wormholeCave.localToWorld(-0.4, 24.5);
-      const mouth = wormholeCave.localToWorld(-0.45, 17.6);
-      const targetYaw = Math.atan2(mouth.x - p.x, mouth.z - p.z);
-      yuki.setSpaceMode(false, new THREE.Vector3(p.x, -7.6, p.z), targetYaw);
-      aimCameraAt(new THREE.Vector3(mouth.x, -7.6, mouth.z));
-      yuki.camPitch = 0.04;
-    } else if (viewParam === 'space') {
-      wormholeCave.grantLatticeKeys(true);
-      applyLevelSwitch(true);
-    } else if (viewParam === 'kerr') {
-      wormholeCave.grantLatticeKeys(true);
-      applyLevelSwitch(true);
-      yuki.setSpaceMode(true, new THREE.Vector3(0, 22, -162), Math.PI);
-      aimCameraAt(physics.kerr.center);
-    } else if (viewParam === 'bbh') {
-      wormholeCave.grantLatticeKeys(true);
-      applyLevelSwitch(true);
-      // Fast-forward slightly into graceful inspiral (full Peters 1964 inspiral takes ~24.1 min!)
-      physics.stepCosmos(95.0);
-      const b = physics.bbh.center;
-      yuki.setSpaceMode(true, new THREE.Vector3(b.x - 74, b.y + 38, b.z + 78), -Math.PI * 0.75);
-      aimCameraAt(b);
-    } else if (viewParam === 'stars') {
-      wormholeCave.grantLatticeKeys(true);
-      applyLevelSwitch(true);
-      const s = physics.starsBarycenter;
-      yuki.setSpaceMode(true, new THREE.Vector3(s.x + 195, s.y + 88, s.z + 230), -Math.PI * 0.75);
-      aimCameraAt(s);
-    } else if (viewParam === 'relspeed') {
-      wormholeCave.grantLatticeKeys(true);
-      applyLevelSwitch(true);
-      yuki.setSpaceMode(true, new THREE.Vector3(-85, 30, 120), Math.PI * 0.95);
-      yuki.geodesicFreeFall = true;
-      yuki.fourVelSpatial.set(-0.65, 0.08, -3.55); // beta = 0.963c, gamma = 3.74!
-      aimCameraAt(new THREE.Vector3(-125, 30, -200));
-    } else if (viewParam === 'seam-check') {
-      // Exact high-speed distant angle looking directly across KERR_BOUND toward the 3-Body Star System (900u away)!
-      wormholeCave.grantLatticeKeys(true);
-      applyLevelSwitch(true);
-      yuki.setSpaceMode(true, new THREE.Vector3(240, 28, -510), 0.55);
-      yuki.geodesicFreeFall = true;
-      yuki.fourVelSpatial.set(-2.9, 0.1, -1.9); // beta = 0.959c!
-      aimCameraAt(physics.starsBarycenter);
-    } else if (viewParam === 'timedilation') {
-      // Hovering steadily inside Kerr's Ergosphere (r ~ 12.1 -> GR 1/alpha ~ 3.5x gravitational time dilation & blueshift!)
-      wormholeCave.grantLatticeKeys(true);
-      applyLevelSwitch(true);
-      const k = physics.kerr.center;
-      yuki.setSpaceMode(true, new THREE.Vector3(k.x + 11.8, k.y + 0.6, k.z + 2.4), Math.PI);
-      aimCameraAt(physics.starsBarycenter);
-    }
-  }
+  applyViewPreset(new URLSearchParams(window.location.search).get('view'), {
+    yuki,
+    wormholeCave,
+    physics,
+    applyLevelSwitch,
+    aimCameraAt,
+    onStartFromPreset: () => {
+      gameStarted = true;
+    },
+  });
 
   // Depth-responsive underwater fog palette (sunlit turquoise shallows -> deep abyssal twilight indigo!)
   const fogShallow = new THREE.Color('#127e99');
@@ -810,6 +522,7 @@ async function initGame() {
         const { metrics } = yuki.updateSpace(dt, camera, physics);
         lastSpaceMetrics = metrics;
         spaceLevel.update(dt, camera, yuki.group, yuki.position, yuki.spaceThrustLevel, physics, metrics);
+        yuki.setSpaceGwStrainMatrix(spaceLevel.currentGwStrainMat);
         audio.updateSpaceAudio(dt, camera, yuki.position, yuki.spaceThrustLevel, physics, metrics);
 
         if (gameStarted) {
@@ -834,6 +547,7 @@ async function initGame() {
         // Keep ray-tracer aligned during pause or wormhole transition
         const m = lastSpaceMetrics ?? physics.computeObserverMetrics(yuki.position, yuki.velocity);
         spaceLevel.update(0, camera, yuki.group, yuki.position, 0.1, physics, m);
+        yuki.setSpaceGwStrainMatrix(spaceLevel.currentGwStrainMat);
       }
 
       if (usePostProcessing) {
