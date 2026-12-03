@@ -319,6 +319,7 @@ async function initGame() {
           `- Spinning Kerr Black Hole (a* = 0.96, asymmetric Doppler-beamed accretion disk & frame-dragging ergosphere): ${kerrDir}`,
           `- Large Non-Collapsing 3-Body Star System (Rigel-A blue giant, Sol-B golden star, Antares-C crimson giant obeying 1PN Einstein-Infeld-Hoffmann equations): ${starsDir}`,
           `- Two Merging Binary Black Holes (currently in ${physics.bbh.phase} phase, radiating quadrupole gravitational waves): ${bbhDir}`,
+          `- Two fixed monumental Zima Blue (#16B4F1) ceramic pool-tile squares floating behind the Kerr Black Hole and the Merging Binary Black Holes — with a little white pool-cleaning robot peacefully gliding back and forth scrubbing the Zima Blue tiles behind the merging black holes!`,
           `- Return Morris-Thorne Traversable Wormhole back to the Ocean Sanctuary Cave: ${whDir}`,
           recentEvent ? `Recent moment: ${recentEvent}` : '',
         ]

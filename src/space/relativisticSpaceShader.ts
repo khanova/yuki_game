@@ -593,14 +593,14 @@ vec4 evalBbhCircumbinaryEmission(vec3 hitWorld, vec3 rayDir, float dopplerObsOve
     float tSeg = clamp(dot(hitWorld - uBbhPos1, seg) / segLen2, 0.0, 1.0);
     float dSeg = length(hitWorld - (uBbhPos1 + seg * tSeg));
     float bridgeCore = exp(-dSeg * dSeg / 6.0) * smoothstep(0.14, 0.32, tSeg) * smoothstep(0.86, 0.68, tSeg);
-    bridge = (mini1 + mini2) * 0.82 * (0.55 + 0.45 * turb) + bridgeCore * 0.52;
+    bridge = (mini1 + mini2) * 0.50 * (0.55 + 0.45 * turb) + bridgeCore * 0.46;
     localVel = mix(uBbhVel1, uBbhVel2, step(d2, d1));
   } else {
     float mergerRing = exp(-sq((r - (11.0 + abs(uBbhQnmDeform) * 32.0)) / 4.8)) * abs(uBbhQnmDeform) * 2.8;
     bridge = mergerRing;
   }
 
-  float density = cbMask * (0.20 + 0.65 * spiral) * (0.45 + 0.70 * turb) * 0.68 + bridge;
+  float density = cbMask * (0.18 + 0.58 * spiral) * (0.45 + 0.70 * turb) * 0.58 + bridge;
   if (density < 0.012) return vec4(0.0);
 
   vec3 tanLoc = normalize(vec3(-loc.z, 0.0, loc.x) + vec3(1e-4));
@@ -610,10 +610,10 @@ vec4 evalBbhCircumbinaryEmission(vec3 hitWorld, vec3 rayDir, float dopplerObsOve
   float gPlasma = clamp((1.0 + betaDot) * sqrt(max(0.25, 1.0 - 2.0 * Mtot / max(r, 8.0))) * dopplerObsOverAlpha, 0.16, 3.0);
 
   float tempK = mix(3600.0, 11000.0, clamp(bridge * 0.9 + spiral * 0.3, 0.0, 1.0));
-  vec3 col = blackbodyLinearRGB(tempK * gPlasma) * pow(gPlasma, 2.15) * density * 0.90;
-  col += dopplerShiftRGB(vec3(0.32, 0.54, 1.0) * bridge * 0.56, gPlasma);
+  vec3 col = blackbodyLinearRGB(tempK * gPlasma) * pow(gPlasma, 2.15) * density * 0.86;
+  col += dopplerShiftRGB(vec3(0.32, 0.54, 1.0) * bridge * 0.52, gPlasma);
 
-  return vec4(col, clamp(density * 0.54, 0.0, 0.72));
+  return vec4(col, clamp(density * 0.42, 0.0, 0.62));
 }
 
 bool traceMergingBinaryBHs(
@@ -966,6 +966,256 @@ vec3 mtWeakSegmentDeflect(vec3 pStart, vec3 rayDir, vec3 whCenter, float b0, boo
   return -(bVec / b) * angle;
 }
 
+// ============================================================================
+// 5B. TWO FIXED ZIMA BLUE CERAMIC MONOLITH TILES (LOVE, DEATH & ROBOTS TRIBUTE!)
+//     Positioned behind the Spinning Kerr BH & Merging Binary BHs so gravitational
+//     lensing, Einstein rings, frame-dragging twist, & quadrupole GW h_+, h_x waves
+//     warp iconic luminous #16B4F1 swimming-pool ceramic tiles right before your eyes!
+//     Tile #2 features the little pool-cleaning robot dutifully scrubbing row-by-row!
+// ============================================================================
+
+const vec3 ZIMA1_CENTER = vec3(32.0, 14.0, -396.0);
+const vec3 ZIMA1_NORMAL = vec3(-0.12900, 0.02977, 0.99120);
+const float ZIMA1_HALF  = 46.0;
+
+const vec3 ZIMA2_CENTER = vec3(346.0, -44.0, -184.0);
+const vec3 ZIMA2_NORMAL = vec3(-0.73936, 0.23979, 0.62946);
+const float ZIMA2_HALF  = 52.0;
+
+float sdRoundBox2D(vec2 p, vec2 b, float r) {
+  vec2 q = abs(p) - b + r;
+  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+/**
+ * Evaluate the iconic Zima Blue pool-cleaning robot's smooth serpentine lawnmower path
+ * across the 8x8 ceramic tiles (driven by universal coordinate time uCoordTime so it obeys
+ * SR + GR Time Dilation!), returning (robotPos in tileCoords [0..8]^2, unit heading, rowIdx, rowFrac).
+ */
+void evalZimaCleanerPose(out vec2 botPos, out vec2 botDir, out float rowIdx, out float rowFrac, out float rowParity) {
+  float cycle = mod(uCoordTime * 0.11 + 2.73, 8.0);
+  rowIdx = floor(cycle);
+  rowFrac = fract(cycle);
+  rowParity = mod(rowIdx, 2.0); // 0 = left->right, 1 = right->left
+
+  float xMin = 0.65;
+  float xMax = 7.35;
+  float straightEnd = 0.86;
+
+  if (rowFrac <= straightEnd) {
+    float s = rowFrac / straightEnd;
+    float x = (rowParity < 0.5) ? mix(xMin, xMax, s) : mix(xMax, xMin, s);
+    float y = rowIdx + 0.5;
+    botPos = vec2(x, y);
+    botDir = (rowParity < 0.5) ? vec2(1.0, 0.0) : vec2(-1.0, 0.0);
+  } else {
+    float turnT = (rowFrac - straightEnd) / (1.0 - straightEnd);
+    if (rowIdx < 6.5) {
+      float ang = turnT * PI;
+      float cx = (rowParity < 0.5) ? xMax : xMin;
+      float cy = rowIdx + 1.0;
+      float sgn = (rowParity < 0.5) ? 1.0 : -1.0;
+      botPos = vec2(cx + sgn * 0.5 * sin(ang), cy - 0.5 * cos(ang));
+      botDir = vec2(sgn * cos(ang), sin(ang));
+    } else {
+      float s = smoothstep(0.0, 1.0, turnT);
+      botPos = vec2(xMin, mix(7.5, 0.5, s));
+      botDir = vec2(0.0, -1.0);
+    }
+  }
+}
+
+bool intersectZimaBlueTile(
+  vec3 ro,
+  vec3 rd,
+  vec3 center,
+  vec3 normal,
+  float halfSize,
+  float maxT,
+  float dopplerSky,
+  bool applyBbhGw,
+  out float hitT,
+  out vec4 tileRGBA
+) {
+  hitT = 1e9;
+  tileRGBA = vec4(0.0);
+  float denom = dot(rd, normal);
+  if (abs(denom) < 1e-4) return false;
+  float t = dot(center - ro, normal) / denom;
+  if (t <= 0.05 || t >= maxT) return false;
+
+  vec3 hitP = ro + rd * t;
+  vec3 right = safeNormalize(cross(vec3(0.0, 1.0, 0.0), normal), vec3(1.0, 0.0, 0.0));
+  vec3 up = cross(normal, right);
+  vec3 dLocal = hitP - center;
+  vec2 uvNorm = vec2(dot(dLocal, right), dot(dLocal, up)) / halfSize;
+  if (max(abs(uvNorm.x), abs(uvNorm.y)) > 1.20) return false;
+
+  vec2 q = uvNorm;
+  float gwCrest = 0.0;
+  float hPlus = 0.0;
+  float hCross = 0.0;
+  if (applyBbhGw) {
+    // Exact transverse-traceless quadrupole gravitational-wave strain (h_+, h_x) at retarded time t_ret = t - r/c!
+    vec3 rVec = hitP - uBbhCenter;
+    float rD = max(length(rVec), 36.0);
+    vec3 loc = uBbhBasis * rVec;
+    float phi = safeAtan(loc.x, loc.z);
+    float phase = uBbhPhase * 2.0 - uBbhGwOmega * (rD / uCLight) - 2.0 * phi;
+    float hAmp = clamp((uBbhGwAmp / rD) * 42.0, 0.0, 0.13);
+    hPlus = hAmp * cos(phase);
+    hCross = hAmp * sin(phase);
+    // Exact 2x2 TT-gauge strain tensor: stretches along + / x axes and squeezes orthogonally!
+    q = vec2(q.x * (1.0 + hPlus) + q.y * hCross, q.x * hCross + q.y * (1.0 - hPlus));
+    gwCrest = abs(hPlus) + abs(hCross);
+  }
+
+  // Analytic distance-scaled smooth antialiasing for crisp zero-jagged silhouette & pool-tile grout lines!
+  float aaEdge = clamp((t * uTanHalfFov * 0.0046) / halfSize, 0.006, 0.036);
+  float maxQ = max(abs(q.x), abs(q.y));
+  if (maxQ > 1.0 + aaEdge) return false;
+  float edgeAlpha = smoothstep(1.0 + aaEdge, 1.0 - aaEdge, maxQ);
+
+  // Iconic 8x8 ceramic swimming-pool tile grid (Zima Blue's origin tiles — acts as a living GR spacetime ruler!)
+  vec2 tileCoords = (q * 0.5 + 0.5) * 8.0;
+  vec2 cellId = floor(tileCoords);
+  vec2 cellF = fract(tileCoords);
+  vec2 dEdge = min(cellF, 1.0 - cellF);
+  float aaGrout = clamp(aaEdge * 7.5, 0.018, 0.095);
+  float groutMask = smoothstep(0.016, 0.016 + aaGrout, min(dEdge.x, dEdge.y));
+
+  float edgeDist = max(0.0, 1.0 - maxQ);
+  float borderBevel = smoothstep(0.0, 0.030, edgeDist);
+  float innerFrame = 1.0 - smoothstep(0.024, 0.058, edgeDist);
+
+  float tileVar = hash31(vec3(cellId, 7.13));
+  float microGlaze = 0.96 + 0.08 * tileVar;
+  float facing = abs(dot(normal, -rd));
+  float sheen = 0.92 + 0.14 * pow(max(facing, 1e-4), 0.7);
+
+  // Calibrated Zima Blue (#16B4F1) for ACES Filmic tonemapping (zero red desaturation bleed!)
+  vec3 zimaBase = vec3(0.0, 0.320, 1.140) * microGlaze * sheen;
+  vec3 zimaGrout = vec3(0.0, 0.075, 0.310);
+  vec3 zimaRim = vec3(0.0, 0.480, 1.520);
+
+  vec3 col = mix(zimaGrout, zimaBase, groutMask);
+  col = mix(col, zimaRim, innerFrame * 0.36);
+  col += vec3(0.0, 0.28, 0.96) * gwCrest * 0.55;
+  col *= (0.78 + 0.22 * borderBevel);
+
+  // === LITTLE ZIMA BLUE POOL-CLEANING ROBOT (ON TILE #2 FRONT FACE!) ===
+  // Methodically glides row-by-row cleaning cosmic dust off the Zima Blue tiles!
+  if (applyBbhGw && denom < 0.0) {
+    vec2 botPos, botDir;
+    float rowIdx, rowFrac, rowParity;
+    evalZimaCleanerPose(botPos, botDir, rowIdx, rowFrac, rowParity);
+    vec2 botPerp = vec2(-botDir.y, botDir.x);
+
+    // 1. Live "freshly scrubbed vs light cosmic dust haze" cleaning progress mask!
+    float isResetting = smoothstep(0.86, 0.98, rowFrac) * step(6.5, rowIdx);
+    float belowRow = smoothstep(rowIdx + 0.06, rowIdx - 0.06, tileCoords.y);
+    float inCurRow = smoothstep(rowIdx - 0.04, rowIdx + 0.04, tileCoords.y)
+                   * smoothstep(rowIdx + 1.04, rowIdx + 0.96, tileCoords.y);
+    float behindBot = (rowParity < 0.5)
+      ? smoothstep(botPos.x + 0.18, botPos.x - 0.18, tileCoords.x)
+      : smoothstep(botPos.x - 0.18, botPos.x + 0.18, tileCoords.x);
+    float cleaned = clamp(belowRow + inCurRow * behindBot, 0.0, 1.0) * (1.0 - isResetting * 0.85);
+
+    // Subtle cosmic dust film on uncleaned tiles -> freshly scrubbed tiles gleam pure #16B4F1!
+    float dustNoise = fbm3(vec3(tileCoords * 1.45, 3.7));
+    float dustFilm = (1.0 - cleaned) * (0.14 + 0.14 * dustNoise);
+    col = mix(col, col * 0.66 + vec3(0.04, 0.08, 0.14), dustFilm);
+    // Gleaming wet-polished sparkle directly behind the robot's rear squeegee!
+    vec2 relSurf = tileCoords - botPos;
+    vec2 locSurf = vec2(dot(relSurf, botDir), dot(relSurf, botPerp));
+    float trailWake = smoothstep(0.0, -0.35, locSurf.x) * smoothstep(-2.4, -0.35, locSurf.x)
+                    * exp(-sq(locSurf.y / 0.34));
+    float sparkle = pow(max(1e-5, noise3(vec3(tileCoords * 5.2, uCoordTime * 1.8))), 4.0);
+    col += vec3(0.0, 0.35, 0.72) * trailWake * (0.28 + 1.35 * sparkle);
+
+    // 2. Soft ambient-occlusion contact shadow on the Zima Blue tiles right underneath the robot!
+    float dShadow = sdRoundBox2D(locSurf - vec2(-0.04, -0.04), vec2(0.54, 0.36), 0.12);
+    float shadowMask = 1.0 - 0.55 * smoothstep(0.24, -0.08, dShadow);
+    col *= shadowMask;
+
+    // 3. 3D Parallax-extruded robot top chassis (elevated 2.6 units off the tile along normal!)
+    float tDeck = t + 2.6 / min(denom, -0.22);
+    vec3 deckHit = ro + rd * tDeck;
+    vec3 dDeck = deckHit - center;
+    vec2 uvDeck = vec2(dot(dDeck, right), dot(dDeck, up)) / halfSize;
+    vec2 qDeck = vec2(uvDeck.x * (1.0 + hPlus) + uvDeck.y * hCross, uvDeck.x * hCross + uvDeck.y * (1.0 - hPlus));
+    vec2 deckTile = (qDeck * 0.5 + 0.5) * 8.0;
+    vec2 relDeck = deckTile - botPos;
+    vec2 loc = vec2(dot(relDeck, botDir), dot(relDeck, botPerp));
+
+    float aaBot = clamp(aaEdge * 6.0, 0.012, 0.055);
+
+    // Side traction tracks & underside rubberized slate bumper skirt (on base plane locSurf)
+    float dSkirt = sdRoundBox2D(locSurf, vec2(0.50, 0.35), 0.10);
+    float skirtMask = smoothstep(aaBot, -aaBot, dSkirt);
+
+    // Rotating front & rear foam scrubbing rollers (visibly spinning with uCoordTime!)
+    float dBrushF = sdRoundBox2D(locSurf - vec2(0.52, 0.0), vec2(0.075, 0.33), 0.035);
+    float dBrushR = sdRoundBox2D(locSurf - vec2(-0.52, 0.0), vec2(0.075, 0.33), 0.035);
+    float brushMask = smoothstep(aaBot, -aaBot, min(dBrushF, dBrushR));
+    float brushSpin = 0.68 + 0.32 * sin(locSurf.y * 28.0 + uCoordTime * 14.0);
+
+    // Twin delicate articulated front cleaning arms / micro-wiper nozzles sweeping gently!
+    float sweep = sin(uCoordTime * 5.2) * 0.065;
+    vec2 armL = locSurf - vec2(0.61, 0.23 + sweep);
+    vec2 armR = locSurf - vec2(0.61, -0.23 - sweep);
+    float dArms = min(sdRoundBox2D(armL, vec2(0.10, 0.032), 0.015), sdRoundBox2D(armR, vec2(0.10, 0.032), 0.015));
+    float armMask = smoothstep(aaBot, -aaBot, dArms);
+
+    // Iconic sleek rounded pearl-white upper shell (on 3D elevated deck coordinates loc!)
+    float dBody = sdRoundBox2D(loc, vec2(0.45, 0.30), 0.11);
+    float bodyMask = smoothstep(aaBot, -aaBot, dBody);
+
+    // Recessed center service panel groove + front dark glass optical sensor visor
+    float dPanel = abs(sdRoundBox2D(loc - vec2(-0.04, 0.0), vec2(0.28, 0.17), 0.05));
+    float panelLine = 1.0 - smoothstep(0.010, 0.024, dPanel);
+    float dVisor = sdRoundBox2D(loc - vec2(0.29, 0.0), vec2(0.065, 0.16), 0.035);
+    float visorMask = smoothstep(aaBot, -aaBot, dVisor);
+
+    // Glowing scanning cyan-turquoise optical eye sweeping softly inside the visor!
+    float eyeScan = sin(uCoordTime * 2.6) * 0.075;
+    float dEye = length(loc - vec2(0.30, eyeScan));
+    float eyeCore = exp(-sq(dEye / 0.042));
+    // Tiny rhythmic mint/amber status LED on rear deck
+    float dLed = length(loc - vec2(-0.30, 0.14));
+    float ledGlow = exp(-sq(dLed / 0.034)) * (0.45 + 0.55 * sin(uCoordTime * 4.0));
+
+    // Composite lower hardware (rollers, arms, bumper skirt) -> elevated white ceramic shell -> sensor eye!
+    vec3 brushCol = vec3(0.08, 0.24, 0.36) * brushSpin;
+    vec3 armCol = vec3(0.46, 0.52, 0.60);
+    vec3 skirtCol = vec3(0.07, 0.11, 0.18);
+
+    // Subtle 3D dome shading across the white pool-cleaner top shell
+    float domeShade = clamp(1.0 - dot(loc / vec2(0.55, 0.40), loc / vec2(0.55, 0.40)) * 0.26, 0.72, 1.05);
+    vec3 bodyCol = vec3(0.76, 0.82, 0.88) * domeShade;
+    bodyCol = mix(bodyCol, vec3(0.34, 0.42, 0.52), panelLine * 0.65);
+    bodyCol = mix(bodyCol, vec3(0.03, 0.06, 0.12), visorMask);
+    bodyCol += vec3(0.25, 1.15, 1.45) * eyeCore * 1.45;
+    bodyCol += vec3(0.20, 1.10, 0.75) * ledGlow * 1.10;
+
+    col = mix(col, brushCol, brushMask);
+    col = mix(col, armCol, armMask);
+    col = mix(col, skirtCol, skirtMask);
+    col = mix(col, bodyCol, bodyMask);
+  }
+
+  // Preserve unmistakable pure #16B4F1 Zima Blue at rest (D ~ 1), smoothly applying
+  // exact SR/GR spectral Doppler shift & Liouville beaming when moving near c or deep in gravity wells!
+  float dClamped = clamp(dopplerSky, 0.14, 3.6);
+  float shiftMix = smoothstep(0.05, 0.42, abs(log(dClamped)));
+  vec3 shifted = dopplerShiftRGB(col, dClamped);
+  float beamAtRest = pow(dClamped, 1.65);
+  vec3 finalTileCol = mix(col * beamAtRest, shifted, shiftMix);
+  tileRGBA = vec4(finalTileCol, edgeAlpha);
+  hitT = t;
+  return true;
+}
+
 float rayImpactParam(vec3 ro, vec3 rd, vec3 center) {
   vec3 rel = ro - center;
   vec3 bVec = rel - rd * dot(rel, rd);
@@ -1041,6 +1291,28 @@ void main() {
   bool hitWhStrong = false;
   bool tracedStars = false;
 
+  // Track C1-continuous lens-exit origins for finite-distance Zima Blue tiles (ZERO seam across KERR_BOUND / BBH_BOUND!)
+  vec3 pPivotKerr = uCamPos + rdInitial * max(0.0, dot(uKerrCenter - uCamPos, rdInitial));
+  vec3 pPivotBbh  = uCamPos + rdInitial * max(0.0, dot(uBbhCenter - uCamPos, rdInitial));
+  vec3 kerrTileRo = pPivotKerr;
+  vec3 bbhTileRo  = pPivotBbh;
+
+  // If Yuki flew behind or right in front of either Zima Blue tile (closer than the nearest strong-field object),
+  // occlude cleanly in front of distant black holes/stars with smooth antialiased edges!
+  float nearestObjT = min(min(dists[0], dists[1]), min(dists[2], dists[3]));
+  {
+    float tZ1, tZ2;
+    vec4 cZ1, cZ2;
+    bool hZ1 = intersectZimaBlueTile(uCamPos, rdInitial, ZIMA1_CENTER, ZIMA1_NORMAL, ZIMA1_HALF, nearestObjT, dopplerSky, false, tZ1, cZ1);
+    bool hZ2 = intersectZimaBlueTile(uCamPos, rdInitial, ZIMA2_CENTER, ZIMA2_NORMAL, ZIMA2_HALF, nearestObjT, dopplerSky, true, tZ2, cZ2);
+    if (hZ1 || hZ2) {
+      vec4 hitC = (hZ1 && (!hZ2 || tZ1 < tZ2)) ? cZ1 : cZ2;
+      accumLight += transmittance * hitC.rgb * hitC.a;
+      transmittance *= (1.0 - hitC.a);
+      if (transmittance < 0.015) absorbed = true;
+    }
+  }
+
   for (int slot = 0; slot < 4; slot++) {
     if (absorbed || transmittance < 0.015) break;
     int id = order[slot];
@@ -1081,12 +1353,13 @@ void main() {
         if (traceSpinningKerrBH(ro, rd, reHit.x, dopplerSky, accumLight, transmittance)) {
           absorbed = true;
         } else {
-          // Exact Matched Asymptotic Expansion across KERR_BOUND (< 0.002 deg discontinuity!)
+          // Exact Matched Asymptotic Expansion across KERR_BOUND (BOTH ro & rd C1-continuous!)
           vec3 dPre = (reHit.x > 0.001) ? weakFieldSegmentDeflect(preRo, preRd, uKerrCenter, uKerrM, true, entryPos) : vec3(0.0);
           vec3 dPost = weakFieldSegmentDeflect(ro, rd, uKerrCenter, uKerrM, false, vec3(0.0));
           vec3 rdStrong = safeNormalize(rd + dPre + dPost, rd);
           vec3 rdWeak = safeNormalize(preRd + weakFieldSegmentDeflect(preRo, preRd, uKerrCenter, uKerrM, false, vec3(0.0)), preRd);
           float w = smoothstep(KERR_BOUND, KERR_BOUND * 0.86, bImp);
+          kerrTileRo = mix(pPivotKerr, ro, w);
           rd = safeNormalize(mix(rdWeak, rdStrong, w), rdStrong);
         }
       }
@@ -1102,12 +1375,13 @@ void main() {
         if (traceMergingBinaryBHs(ro, rd, reHit.x, dopplerSky, accumLight, transmittance)) {
           absorbed = true;
         } else {
-          // Exact Matched Asymptotic Expansion across BBH_BOUND (< 0.001 deg discontinuity!)
+          // Exact Matched Asymptotic Expansion across BBH_BOUND (BOTH ro & rd C1-continuous!)
           vec3 dPre = (reHit.x > 0.001) ? weakFieldSegmentDeflect(preRo, preRd, uBbhCenter, Mbbh, true, entryPos) : vec3(0.0);
           vec3 dPost = weakFieldSegmentDeflect(ro, rd, uBbhCenter, Mbbh, false, vec3(0.0));
           vec3 rdStrong = safeNormalize(rd + dPre + dPost, rd);
           vec3 rdWeak = safeNormalize(preRd + weakFieldSegmentDeflect(preRo, preRd, uBbhCenter, Mbbh, false, vec3(0.0)), preRd);
           float w = smoothstep(BBH_BOUND, BBH_BOUND * 0.86, bImp);
+          bbhTileRo = mix(pPivotBbh, ro, w);
           rd = safeNormalize(mix(rdWeak, rdStrong, w), rdStrong);
         }
       }
@@ -1159,30 +1433,43 @@ void main() {
     }
     rd = safeNormalize(rd + extraDefl, rd);
 
-    // 5. Continuous Propagating Quadrupole Gravitational Waves h_+, h_x (ZERO sphere edge & ZERO pole seam!)
+    // 5. Visible Propagating Quadrupole Gravitational Waves h_+, h_x radiating from Merging Black Holes at speed c!
     vec3 toBbh = uBbhCenter - uCamPos;
     float tpBbh = max(0.0, dot(toBbh, rd));
     vec3 wavePt = uCamPos + rd * min(tpBbh, 260.0);
     vec3 rBbh = wavePt - uBbhCenter;
-    float rDist = max(length(rBbh), 28.0);
+    float rDist = max(length(rBbh), 26.0);
     vec3 locBbh = uBbhBasis * rBbh;
     float phiSky = safeAtan(locBbh.x, locBbh.z);
     float retPhase = uBbhPhase * 2.0 - uBbhGwOmega * (rDist / uCLight) - 2.0 * phiSky;
     vec3 gwRefUp = normalize(vec3(0.17, 0.97, -0.17));
     float poleFade = smoothstep(0.996, 0.90, abs(dot(rd, gwRefUp)));
-    float distFade = smoothstep(260.0, 48.0, rDist);
-    float gwShear = (uBbhGwAmp / rDist) * 0.55 * poleFade * distFade;
+    float distFade = smoothstep(260.0, 42.0, rDist);
+    float gwShear = clamp((uBbhGwAmp / rDist) * 18.0, 0.0, 0.075) * poleFade * distFade;
     if (gwShear > 1e-5) {
       vec3 ortho1 = safeNormalize(cross(rd, gwRefUp), vec3(1.0, 0.0, 0.0));
       vec3 ortho2 = cross(rd, ortho1);
       rd = safeNormalize(rd + (ortho1 * cos(retPhase) + ortho2 * sin(retPhase)) * gwShear, rd);
     }
 
-    float rippleVis = smoothstep(210.0, 42.0, rDist) * abs(sin(retPhase)) * clamp((uBbhGwAmp / rDist) * 1.8, 0.0, 0.16);
-    accumLight += transmittance * dopplerShiftRGB(vec3(0.36, 0.56, 1.0) * rippleVis * 0.35, dopplerSky);
+    float sRipple = abs(sin(retPhase));
+    float rippleVis = smoothstep(220.0, 38.0, rDist) * (sRipple * sRipple) * clamp((uBbhGwAmp / rDist) * 28.0, 0.0, 0.24);
+    accumLight += transmittance * dopplerShiftRGB(vec3(0.28, 0.64, 1.0) * rippleVis * 0.42, dopplerSky);
 
-    // 6. Sample Relativistic Starfield + Milky Way + Rainbow Einstein Starbow!
-    accumLight += transmittance * sampleRelativisticCosmos(rd, dopplerSky);
+    // 5B. Gravitationally Lensed & GW-Sheared Zima Blue Ceramic Monolith Tiles behind Kerr & Merging BBH!
+    float tZ1, tZ2;
+    vec4 cZ1, cZ2;
+    bool hitZ1 = intersectZimaBlueTile(kerrTileRo, rd, ZIMA1_CENTER, ZIMA1_NORMAL, ZIMA1_HALF, 1e9, dopplerSky, false, tZ1, cZ1);
+    bool hitZ2 = intersectZimaBlueTile(bbhTileRo, rd, ZIMA2_CENTER, ZIMA2_NORMAL, ZIMA2_HALF, 1e9, dopplerSky, true, tZ2, cZ2);
+    if (hitZ1 || hitZ2) {
+      vec4 hitC = (hitZ1 && (!hitZ2 || tZ1 < tZ2)) ? cZ1 : cZ2;
+      accumLight += transmittance * hitC.rgb * hitC.a;
+      transmittance *= (1.0 - hitC.a);
+    }
+    if (transmittance > 0.015) {
+      // 6. Sample Relativistic Starfield + Milky Way + Rainbow Einstein Starbow!
+      accumLight += transmittance * sampleRelativisticCosmos(rd, dopplerSky);
+    }
   }
 
   // 7. Expanding Light-Speed Radio Sonar Shell when Yuki barks (F) inside her spacesuit!
