@@ -13,7 +13,7 @@ export interface ChatTurn {
 }
 
 export interface SealDialogueLine {
-  speaker: 'player_whisper' | 'yuki' | 'npc';
+  speaker: 'yuki_to_npc' | 'player_to_yuki' | 'yuki' | 'npc';
   speakerName: string;
   text: string;
 }
@@ -395,11 +395,14 @@ export class YukiChatSession {
       // Cap any single sync block to the most recent 18 lines to keep context crisp
       const clipped = newLines.length > 18 ? newLines.slice(newLines.length - 18) : newLines;
       const formatted = clipped.map((ln) => {
-        if (ln.speaker === 'player_whisper') {
-          return `- Player whispered to you (unheard by ${mem.sealName}): "${ln.text}"`;
+        if (ln.speaker === 'yuki_to_npc') {
+          return `- You (Yuki) said to ${mem.sealName}: "${ln.text}"`;
+        }
+        if (ln.speaker === 'player_to_yuki') {
+          return `- Player chatted privately with you (unheard by ${mem.sealName}): "${ln.text}"`;
         }
         if (ln.speaker === 'yuki') {
-          return `- You (Yuki) said to ${mem.sealName}: "${ln.text}"`;
+          return `- You (Yuki) replied privately to the player: "${ln.text}"`;
         }
         return `- ${ln.speakerName} said to you: "${ln.text}"`;
       });

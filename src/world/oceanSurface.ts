@@ -65,25 +65,35 @@ export function getWaveHeight(x: number, z: number, time: number): number {
   return y;
 }
 
+function createWarpedOceanGeometry(segments: number): THREE.PlaneGeometry {
+  const geo = new THREE.PlaneGeometry(2, 2, segments, segments);
+  geo.rotateX(-Math.PI / 2);
+  const posAttr = geo.attributes.position;
+  for (let i = 0; i < posAttr.count; i++) {
+    const ux = posAttr.getX(i);
+    const uz = posAttr.getZ(i);
+    const wx = Math.sign(ux) * (Math.abs(ux) * 150.0 + Math.abs(ux) * ux * ux * 260.0);
+    const wz = Math.sign(uz) * (Math.abs(uz) * 150.0 + Math.abs(uz) * uz * uz * 260.0);
+    posAttr.setXYZ(i, wx, 0, wz);
+  }
+  posAttr.needsUpdate = true;
+  geo.computeBoundingSphere();
+  return geo;
+}
+
 export class OceanSurface {
   public readonly mesh: THREE.Mesh;
   public readonly material: THREE.ShaderMaterial;
+  private readonly highGeo: THREE.PlaneGeometry;
+  private readonly lowGeo: THREE.PlaneGeometry;
 
   constructor() {
     // Non-uniformly warped plane: dense ~1.2m cells throughout the islands & reef
     // for crisp Gerstner crest silhouettes, stretching smoothly out to ±410m horizon.
-    const geo = new THREE.PlaneGeometry(2, 2, 248, 248);
-    geo.rotateX(-Math.PI / 2);
-    const posAttr = geo.attributes.position;
-    for (let i = 0; i < posAttr.count; i++) {
-      const ux = posAttr.getX(i);
-      const uz = posAttr.getZ(i);
-      const wx = Math.sign(ux) * (Math.abs(ux) * 150.0 + Math.abs(ux) * ux * ux * 260.0);
-      const wz = Math.sign(uz) * (Math.abs(uz) * 150.0 + Math.abs(uz) * uz * uz * 260.0);
-      posAttr.setXYZ(i, wx, 0, wz);
-    }
-    posAttr.needsUpdate = true;
-    geo.computeBoundingSphere();
+    // Plus a crisp 140x140 mesh (3.1x fewer triangles) for the Laptop (iGPU) preset!
+    this.highGeo = createWarpedOceanGeometry(248);
+    this.lowGeo = createWarpedOceanGeometry(140);
+    const geo = this.highGeo;
 
     this.material = new THREE.ShaderMaterial({
       transparent: true,
@@ -99,6 +109,7 @@ export class OceanSurface {
         uWorldSize: SharedOceanUniforms.uWorldSize,
         uPlayerPos: { value: new THREE.Vector3() },
         uCaveCenter: { value: new THREE.Vector2(SPARK_CAVE_X, SPARK_CAVE_Z) },
+        uFastWater: { value: 0.0 },
       },
       vertexShader: /* glsl */ `
         uniform float uTime;
@@ -191,6 +202,7 @@ export class OceanSurface {
         uniform sampler2D uHeightMap;
         uniform float uWorldSize;
         uniform vec3 uPlayerPos;
+        uniform float uFastWater;
 
         varying vec3 vWorldPos;
         varying vec3 vNormal;
@@ -307,13 +319,23 @@ export class OceanSurface {
           if (waterDepth < -0.22) discard;
 
           // Distance-adaptive dual-scrolling multi-octave wavelet normal perturbation
-          // (crisp faceted shimmer up close, silky anti-aliased horizon in the distance!)
+          // (Laptop fast-water path uses lightweight analytic ripple gradient — 6x fewer trig ops!)
           float detailFade = 1.0 / (1.0 + dist * 0.0085);
-          float eps = 0.09 + dist * 0.0012;
-          float h0 = waveletLayer(vWorldPos.xz, uTime);
-          float hx = waveletLayer(vWorldPos.xz + vec2(eps, 0.0), uTime);
-          float hz = waveletLayer(vWorldPos.xz + vec2(0.0, eps), uTime);
-          vec2 grad = vec2(hx - h0, hz - h0) / eps;
+          vec2 grad;
+          if (uFastWater > 0.5) {
+            vec2 wp1 = vWorldPos.xz * 0.72 + vec2(uTime * 0.62, uTime * 0.41);
+            vec2 wp2 = vWorldPos.xz * 1.15 - vec2(uTime * 0.55, -uTime * 0.68);
+            grad = vec2(
+              cos(wp1.x) * sin(wp1.y) * 0.55 - sin(wp2.x + wp2.y) * 0.35,
+              sin(wp1.x) * cos(wp1.y) * 0.55 - cos(wp2.x - wp2.y) * 0.35
+            );
+          } else {
+            float eps = 0.09 + dist * 0.0012;
+            float h0 = waveletLayer(vWorldPos.xz, uTime);
+            float hx = waveletLayer(vWorldPos.xz + vec2(eps, 0.0), uTime);
+            float hz = waveletLayer(vWorldPos.xz + vec2(0.0, eps), uTime);
+            grad = vec2(hx - h0, hz - h0) / eps;
+          }
 
           // Smooth Yuki swimming ripple wake normal & foam when Yuki is near the surface!
           vec2 toPlayer = vWorldPos.xz - uPlayerPos.xz;
@@ -381,31 +403,42 @@ export class OceanSurface {
 
             float foam = 0.0;
             if (shoreZone > 0.005 || crestZone > 0.005 || wakeFoamMask > 0.005) {
-              // Slight wavelet warp so Voronoi foam cells stretch naturally over swells
-              vec2 foamUV = vWorldPos.xz * 0.52 + grad * 0.28;
-              vec2 vor1 = voronoiFoam(foamUV + vec2(uTime * 0.08, uTime * 0.05), uTime);
-              vec2 vor2 = voronoiFoam(foamUV * 1.95 - vec2(uTime * 0.11, -uTime * 0.09), uTime * 1.25);
+              if (uFastWater > 0.5) {
+                // Fast zero-loop analytic anime surf & crest foam for Laptop / no-GPU preset
+                float nFoam = 0.5 + 0.5 * sin(vWorldPos.x * 1.6 + uTime * 1.2) * cos(vWorldPos.z * 1.6 - uTime * 0.9);
+                float surfRing = smoothstep(0.25, 0.85, sin(waterDepth * 4.9 + uTime * 2.55 + nFoam * 1.5)) * shoreZone;
+                float beachEdge = 1.0 - smoothstep(0.0, 0.48, waterDepth);
+                float shoreFoam = max(surfRing * (0.55 + 0.45 * nFoam), beachEdge * 0.92);
+                float crestFoam = crestZone * (0.45 + 0.55 * nFoam) * 0.72;
+                float wakeFoam = wakeFoamMask * (0.55 + 0.45 * nFoam) * 0.78;
+                foam = clamp(max(shoreFoam, max(crestFoam, wakeFoam)), 0.0, 1.0);
+              } else {
+                // Slight wavelet warp so Voronoi foam cells stretch naturally over swells
+                vec2 foamUV = vWorldPos.xz * 0.52 + grad * 0.28;
+                vec2 vor1 = voronoiFoam(foamUV + vec2(uTime * 0.08, uTime * 0.05), uTime);
+                vec2 vor2 = voronoiFoam(foamUV * 1.95 - vec2(uTime * 0.11, -uTime * 0.09), uTime * 1.25);
 
-              // Crisp lacy foam web from dual-scale Voronoi cell borders
-              float laceCoarse = smoothstep(0.17, 0.035, vor1.x);
-              float laceFine   = smoothstep(0.16, 0.04, vor2.x);
-              float lacyWeb    = max(laceCoarse, laceFine * 0.68);
+                // Crisp lacy foam web from dual-scale Voronoi cell borders
+                float laceCoarse = smoothstep(0.17, 0.035, vor1.x);
+                float laceFine   = smoothstep(0.16, 0.04, vor2.x);
+                float lacyWeb    = max(laceCoarse, laceFine * 0.68);
 
-              // A) Rhythmic shore-lapping surf rings washing INWARD onto island beaches (0..2.6m)
-              float surfPhase = waterDepth * 4.9 + uTime * 2.55 + vor1.y * 1.85;
-              float surfRing = smoothstep(0.28, 0.82, sin(surfPhase)) * shoreZone;
-              float shoreLace = surfRing * (0.42 + 0.58 * lacyWeb);
-              // Frothy beach kiss edge broken delicately by cellular bubbles
-              float beachEdge = (1.0 - smoothstep(0.0, 0.52, waterDepth)) * smoothstep(0.06, 0.38, 1.0 - vor2.y * 0.65 + laceFine * 0.5);
-              float shoreFoam = max(shoreLace * 0.95, beachEdge * 0.96);
+                // A) Rhythmic shore-lapping surf rings washing INWARD onto island beaches (0..2.6m)
+                float surfPhase = waterDepth * 4.9 + uTime * 2.55 + vor1.y * 1.85;
+                float surfRing = smoothstep(0.28, 0.82, sin(surfPhase)) * shoreZone;
+                float shoreLace = surfRing * (0.42 + 0.58 * lacyWeb);
+                // Frothy beach kiss edge broken delicately by cellular bubbles
+                float beachEdge = (1.0 - smoothstep(0.0, 0.52, waterDepth)) * smoothstep(0.06, 0.38, 1.0 - vor2.y * 0.65 + laceFine * 0.5);
+                float shoreFoam = max(shoreLace * 0.95, beachEdge * 0.96);
 
-              // B) Delicate lacy whitecap foam ONLY on taller rolling wave crests
-              float crestFoam = crestZone * smoothstep(0.14, 0.02, vor1.x * 0.72 + vor2.x * 0.35) * 0.78;
+                // B) Delicate lacy whitecap foam ONLY on taller rolling wave crests
+                float crestFoam = crestZone * smoothstep(0.14, 0.02, vor1.x * 0.72 + vor2.x * 0.35) * 0.78;
 
-              // C) Smooth lacy Yuki swimming wake rings
-              float wakeFoam = wakeFoamMask * (0.48 + 0.52 * laceFine) * 0.82;
+                // C) Smooth lacy Yuki swimming wake rings
+                float wakeFoam = wakeFoamMask * (0.48 + 0.52 * laceFine) * 0.82;
 
-              foam = clamp(max(shoreFoam, max(crestFoam, wakeFoam)), 0.0, 1.0);
+                foam = clamp(max(shoreFoam, max(crestFoam, wakeFoam)), 0.0, 1.0);
+              }
             }
 
             // Soft crisp anime foam color (sunlit pearl-white with tiny cool shadow tint)
@@ -415,15 +448,22 @@ export class OceanSurface {
             // 5. Sparkling Animated Diamond Sun Glitter Path (high-frequency specular breaks!)
             vec3 H = normalize(L + V);
             float glitterFade = 1.0 / (1.0 + dist * 0.0055);
-            vec3 Ng1 = computeGlitterNormal(vWorldPos.xz, uTime, N, glitterFade);
-            vec3 Ng2 = computeGlitterNormal(vWorldPos.xz * 1.42 + vec2(17.3, -9.1), -uTime * 1.18, N, glitterFade);
+            float sunGlint;
+            if (uFastWater > 0.5) {
+              float spFast = pow(max(dot(N, H), 0.0), 84.0);
+              sunGlint = (spFast * 0.85 + pow(spFast, 3.0) * 0.95) * glitterFade;
+            } else {
+              vec3 Ng1 = computeGlitterNormal(vWorldPos.xz, uTime, N, glitterFade);
+              vec3 Ng2 = computeGlitterNormal(vWorldPos.xz * 1.42 + vec2(17.3, -9.1), -uTime * 1.18, N, glitterFade);
 
-            float spec1 = pow(max(dot(Ng1, H), 0.0), 340.0);
-            float spec2 = pow(max(dot(Ng2, H), 0.0), 460.0);
-            // Crisp diamond glint spikes + soft sunlit shimmer trail along the specular path (muted under solid cave roof!)
-            float diamond = (smoothstep(0.22, 0.68, spec1) * 0.85 + smoothstep(0.18, 0.62, spec2) * 0.95) * glitterFade;
-            float sunPathGlow = pow(max(dot(N, H), 0.0), 64.0) * 0.24;
-            waterCol += vec3(1.0, 0.97, 0.86) * (diamond * 1.15 + sunPathGlow) * (1.0 - foam * 0.82) * (1.0 - vCaveCalm * 0.84);
+              float spec1 = pow(max(dot(Ng1, H), 0.0), 340.0);
+              float spec2 = pow(max(dot(Ng2, H), 0.0), 460.0);
+              // Crisp diamond glint spikes + soft sunlit shimmer trail along the specular path (muted under solid cave roof!)
+              float diamond = (smoothstep(0.22, 0.68, spec1) * 0.85 + smoothstep(0.18, 0.62, spec2) * 0.95) * glitterFade;
+              float sunPathGlow = pow(max(dot(N, H), 0.0), 64.0) * 0.24;
+              sunGlint = diamond * 1.15 + sunPathGlow;
+            }
+            waterCol += vec3(1.0, 0.97, 0.86) * sunGlint * (1.0 - foam * 0.82) * (1.0 - vCaveCalm * 0.84);
 
             // 6. Airy BotW Coastal Horizon Atmospheric Fog
             float fogF = 1.0 - exp(-pow(dist * 0.0029, 1.55));
@@ -466,8 +506,14 @@ export class OceanSurface {
             portalSky = mix(portalSky, vec3(0.16, 0.56, 0.62), vCaveCalm * 0.48);
 
             // Animated crisp cellular wavelet caustics dancing inside the overhead portal
-            vec2 vorC = voronoiFoam(vWorldPos.xz * 0.68 + grad * 0.35 + vec2(uTime * 0.12, uTime * 0.08), uTime * 1.25);
-            float causticNet = smoothstep(0.22, 0.03, vorC.x) * (1.0 / (1.0 + dist * 0.025));
+            float causticNet;
+            if (uFastWater > 0.5) {
+              float cW = sin(vWorldPos.x * 1.1 + uTime * 1.5) * cos(vWorldPos.z * 1.1 - uTime * 1.2);
+              causticNet = smoothstep(0.35, 0.92, abs(cW)) * (1.0 / (1.0 + dist * 0.025));
+            } else {
+              vec2 vorC = voronoiFoam(vWorldPos.xz * 0.68 + grad * 0.35 + vec2(uTime * 0.12, uTime * 0.08), uTime * 1.25);
+              causticNet = smoothstep(0.22, 0.03, vorC.x) * (1.0 / (1.0 + dist * 0.025));
+            }
 
             vec3 col = mix(tirDeepCol, portalSky, snellWindow);
             // Iridescent sunlit turquoise-gold rim shimmering right along the 48.6° Snell ring
@@ -490,6 +536,11 @@ export class OceanSurface {
     this.mesh = new THREE.Mesh(geo, this.material);
     this.mesh.position.y = 0;
     this.mesh.renderOrder = 10;
+  }
+
+  public setLowPowerMode(useLightMesh: boolean, useFastShader = false): void {
+    this.material.uniforms.uFastWater.value = useFastShader ? 1.0 : 0.0;
+    this.mesh.geometry = useLightMesh ? this.lowGeo : this.highGeo;
   }
 
   public update(playerPos: THREE.Vector3): void {

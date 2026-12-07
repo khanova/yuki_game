@@ -30,7 +30,7 @@ export * from './relativityTypes';
  *     Kerr & Holman-Wiegert circumbinary timelike geodesics with geodesic precession & proper clocks)
  */
 export class RelativisticPhysicsEngine {
-  public readonly starsBarycenter = new THREE.Vector3(-235, 16, -42);
+  public readonly starsBarycenter = new THREE.Vector3(-3600, 140, -550);
   public readonly stars: StarBody[];
   public readonly kerr: KerrBlackHoleState;
   public readonly bbh: BinaryBlackHoleState;
@@ -50,33 +50,33 @@ export class RelativisticPhysicsEngine {
   private readonly tmpC = new THREE.Vector3();
 
   constructor() {
-    // 1. Spinning Kerr Black Hole dead ahead (-Z) from wormhole exit
-    const kerrM = 6.5;
+    // 1. Supermassive Spinning Kerr Black Hole dead ahead (-Z) from wormhole exit (Outer Wilds scale!)
+    const kerrM = 26.0;
     const kerrSpin = 0.96;
     const kerrA = kerrM * kerrSpin;
     const kerrAxis = new THREE.Vector3(-0.18, 0.95, 0.26).normalize();
     this.kerr = {
-      center: new THREE.Vector3(0, 10, -245),
+      center: new THREE.Vector3(0, 50, -1450),
       massG: kerrM,
       spinDimless: kerrSpin,
       a: kerrA,
       rHorizon: kerrM + Math.sqrt(kerrM * kerrM - kerrA * kerrA),
       rErgosphereEq: 2.0 * kerrM,
       rIsco: computeKerrProgradeISCO(kerrM, kerrSpin),
-      diskOuterR: 54.0,
+      diskOuterR: 220.0,
       spinAxis: kerrAxis,
       basisMatrix: buildBasisFromUp(kerrAxis),
     };
 
-    // 2. Two Merging Binary Black Holes (~24.1 min Peters 1964 inspiral -> QNM ringdown)
+    // 2. Two Merging Binary Black Holes (~22.2 min Peters 1964 inspiral -> QNM ringdown!)
     this.bbhSolver = new BinaryBlackHoleSolver();
     this.bbh = this.bbhSolver.state;
 
     // 3. Return Morris-Thorne Traversable Wormhole right behind Yuki's spawn
     this.wormhole = {
-      center: new THREE.Vector3(0, 0, 48),
-      throatRadius: 6.0,
-      boundingRadius: 22.0,
+      center: new THREE.Vector3(0, 0, 88),
+      throatRadius: 8.0,
+      boundingRadius: 32.0,
     };
 
     // 4. Non-Collapsing 3-Body Hierarchical Star System (Exact 1PN EIH RK4)
@@ -210,10 +210,12 @@ export class RelativisticPhysicsEngine {
 
     const relK = this.tmpB.copy(this.kerr.center).sub(worldPos);
     const dK = Math.max(relK.length(), this.kerr.rHorizon * 1.02);
-    const kerrForceMag = (this.kerr.massG * C_SQ) / Math.max(20.0, (dK - 0.55 * this.kerr.rHorizon) * dK);
+    const kerrForceMag =
+      (this.kerr.massG * C_SQ) /
+      Math.max(this.kerr.rHorizon * this.kerr.rHorizon * 0.35, (dK - 0.55 * this.kerr.rHorizon) * dK);
     accel.addScaledVector(relK.divideScalar(dK), kerrForceMag);
 
-    if (km.r < 110.0) {
+    if (km.r < this.kerr.rHorizon * 14.0) {
       const tangent = this.tmpC.crossVectors(this.kerr.spinAxis, this.tmpA.copy(worldPos).sub(this.kerr.center));
       const tLen = tangent.length();
       if (tLen > 1e-4) {
@@ -221,7 +223,9 @@ export class RelativisticPhysicsEngine {
         const rho = Math.sqrt(km.r * km.r + this.kerr.a * this.kerr.a) * km.sinTheta;
         const vDrag = Math.min(C_LIGHT * 0.92, km.omega * rho * C_LIGHT);
         frameDragVel.addScaledVector(tangent, vDrag);
-        const dragPull = km.inErgosphere ? 1.8 : 0.45 * Math.exp(-(km.r - this.kerr.rErgosphereEq) / 18.0);
+        const dragPull = km.inErgosphere
+          ? 1.8
+          : 0.45 * Math.exp(-(km.r - this.kerr.rErgosphereEq) / (this.kerr.rHorizon * 2.2));
         accel.addScaledVector(tangent, vDrag * dragPull * 0.45);
       }
     }
@@ -244,7 +248,7 @@ export class RelativisticPhysicsEngine {
       const dSafe = Math.max(d, rs * 1.05);
       bbhPhiSum += comp.mass / dSafe;
       kretschmann += (48.0 * comp.mass * comp.mass) / Math.pow(dSafe, 6);
-      const mag = (comp.mass * C_SQ) / Math.max(18.0, (dSafe - 0.5 * rs) * dSafe);
+      const mag = (comp.mass * C_SQ) / Math.max(rs * rs * 0.45, (dSafe - 0.5 * rs) * dSafe);
       accel.addScaledVector(toBh.divideScalar(Math.max(d, 1e-4)), mag);
     }
 
@@ -262,9 +266,10 @@ export class RelativisticPhysicsEngine {
     const otherLapse = Math.sqrt(Math.max(0.015, 1.0 - 2.0 * Math.min(0.49, bbhPhiSum + starPhiSum)));
     const lapseAlpha = THREE.MathUtils.clamp(km.alpha * otherLapse, 0.05, 1.0);
 
-    if (km.r < 90.0 && observerVel.lengthSq() > 1.0) {
+    if (km.r < this.kerr.rHorizon * 11.0 && observerVel.lengthSq() > 1.0) {
       const gmCross = this.tmpC.crossVectors(observerVel, this.kerr.spinAxis);
-      const gmScale = (2.0 * this.kerr.massG * this.kerr.a) / Math.pow(Math.max(km.r, 12.0), 3);
+      const gmScale =
+        (2.0 * this.kerr.massG * this.kerr.a) / Math.pow(Math.max(km.r, this.kerr.rHorizon * 1.4), 3);
       accel.addScaledVector(gmCross, gmScale * 0.5);
     }
 

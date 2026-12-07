@@ -17,7 +17,7 @@ vec3 sampleRelativisticCosmos(vec3 dir, float dopplerSky) {
   float galBand = exp(-sq(galLat * 4.4));
   if (galBand > 0.01) {
     float n1 = fbm3(d * 4.6);
-    float n2 = fbm3(d * 10.5 + vec3(2.4, -1.7, 5.1));
+    float n2 = (uQualityScale < 0.50) ? (0.3 + 0.65 * n1) : fbm3(d * 10.5 + vec3(2.4, -1.7, 5.1));
     float dustRift = smoothstep(0.32, 0.68, n2) * exp(-sq(galLat * 11.0));
     vec3 mwRaw = mix(vec3(0.050, 0.075, 0.165), vec3(0.18, 0.12, 0.24), n1) * (0.45 + 0.85 * n2);
     mwRaw *= (1.0 - 0.62 * dustRift) * galBand;
@@ -36,7 +36,9 @@ vec3 sampleRelativisticCosmos(vec3 dir, float dopplerSky) {
   col += diffuseStarlight + irDustStarbow;
 
   // 3. Multi-Layer High-Resolution Procedural Blackbody Starfield (with IR & UV stars!)
+  int starLayers = (uQualityScale < 0.48) ? 2 : 3;
   for (int layer = 0; layer < 3; layer++) {
+    if (layer >= starLayers) break;
     float scale = (layer == 0) ? 115.0 : (layer == 1 ? 235.0 : 390.0);
     float thresh = (layer == 0) ? 0.968 : (layer == 1 ? 0.958 : 0.945);
     vec3 p = d * scale;

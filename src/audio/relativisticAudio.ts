@@ -30,6 +30,7 @@ interface SpatialVoice {
  */
 export class RelativisticAudioEngine {
   private ctx: AudioContext | null = null;
+  private sfxDestNode: AudioNode | null = null;
   private sfxBusGain: GainNode | null = null;
   private musicBusGain: GainNode | null = null;
   private musicMixNode: GainNode | null = null;
@@ -77,6 +78,7 @@ export class RelativisticAudioEngine {
   public init(ctx: AudioContext, sfxDest: AudioNode, musicDest: AudioNode): void {
     if (this.initialized) return;
     this.ctx = ctx;
+    this.sfxDestNode = sfxDest;
 
     this.sfxBusGain = ctx.createGain();
     this.sfxBusGain.gain.value = 0.0;
@@ -86,14 +88,14 @@ export class RelativisticAudioEngine {
     this.musicBusGain.gain.value = 0.0;
     this.musicBusGain.connect(musicDest);
 
-    // Gentle mastering limiter so Spacetime music matches the exact -15.5 dBFS RMS loudness
-    // of the Ocean maritime lofi BGM cleanly without ever clipping at high time dilation!
+    // Gentle mastering limiter so Spacetime music matches the exact perceived loudness (~-16 LUFS)
+    // of the Ocean lofi BGM cleanly without ever jumping in volume or clipping at high time dilation!
     const musicCompressor = ctx.createDynamicsCompressor();
-    musicCompressor.threshold.value = -7.0;
-    musicCompressor.knee.value = 12.0;
-    musicCompressor.ratio.value = 4.0;
+    musicCompressor.threshold.value = -12.0;
+    musicCompressor.knee.value = 14.0;
+    musicCompressor.ratio.value = 4.5;
     musicCompressor.attack.value = 0.015;
-    musicCompressor.release.value = 0.18;
+    musicCompressor.release.value = 0.20;
 
     this.musicMixNode = ctx.createGain();
     this.musicMixNode.gain.value = 1.0;
@@ -107,7 +109,7 @@ export class RelativisticAudioEngine {
     this.padFilter.Q.value = 0.85;
 
     this.padMasterGain = ctx.createGain();
-    this.padMasterGain.gain.value = 0.58; // Level-matched to Ocean BGM (-15.5 dBFS RMS!)
+    this.padMasterGain.gain.value = 0.27; // Perceived-loudness matched to Ocean BGM (~-16 LUFS)!
     this.padFilter.connect(this.padMasterGain);
     this.padMasterGain.connect(this.musicMixNode);
 
@@ -206,7 +208,7 @@ export class RelativisticAudioEngine {
     this.musicBusGain.gain.setTargetAtTime(active ? 1.0 : 0.0, now, 0.35);
   }
 
-  private playCosmicArpNote(freq: number, pan: number, brightness: number): void {
+  private playCosmicArpNote(freq: number, pan: number, brightness: number, dilationSpeed = 1.0): void {
     if (!this.ctx || !this.musicMixNode) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
@@ -226,9 +228,11 @@ export class RelativisticAudioEngine {
     filter.type = 'lowpass';
     filter.frequency.setValueAtTime(1100 + brightness * 2600, now);
 
+    // Keep overlapping rapid arpeggios level-balanced even during high SR/GR time dilation!
+    const peakGain = 0.105 / Math.sqrt(Math.max(1.0, dilationSpeed));
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.exponentialRampToValueAtTime(0.24, now + 0.032);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.45);
+    gain.gain.exponentialRampToValueAtTime(peakGain, now + 0.032);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.35);
 
     panner.pan.value = pan;
 
@@ -264,7 +268,7 @@ export class RelativisticAudioEngine {
     osc.frequency.setValueAtTime(evenBeat ? 880 : 660, now);
     osc.frequency.exponentialRampToValueAtTime(evenBeat ? 520 : 410, now + 0.055);
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.exponentialRampToValueAtTime(0.12 * strength, now + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.065 * strength, now + 0.006);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
     osc.connect(gain);
     gain.connect(this.musicMixNode);
@@ -300,13 +304,13 @@ export class RelativisticAudioEngine {
     osc2.frequency.exponentialRampToValueAtTime(toSpace ? 285 : 420, now + 1.42);
 
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.exponentialRampToValueAtTime(0.24, now + 0.45);
+    gain.gain.exponentialRampToValueAtTime(0.22, now + 0.45);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.45);
 
     osc.connect(filter);
     osc2.connect(filter);
     filter.connect(gain);
-    gain.connect(this.ctx.destination);
+    gain.connect(this.sfxDestNode ?? this.ctx.destination);
 
     osc.start(now);
     osc2.start(now);
@@ -367,7 +371,7 @@ export class RelativisticAudioEngine {
       const baseNote = notes[this.arpStep % notes.length];
       const pan = Math.sin(this.arpStep * 0.85) * 0.65;
       const brightness = THREE.MathUtils.clamp(0.45 + metrics.beta * 0.75 + (grShift - 1.0) * 0.5, 0.35, 1.65);
-      this.playCosmicArpNote(baseNote * musicalPitchScale, pan, brightness);
+      this.playCosmicArpNote(baseNote * musicalPitchScale, pan, brightness, dilationSpeed);
       this.arpStep++;
     }
 
@@ -396,9 +400,9 @@ export class RelativisticAudioEngine {
       const d = physics.computeExactDopplerFactor(yukiPos, this.tmpVel, metrics.lapseAlpha, st.pos, st.vel, alphaSurf);
 
       const heardFreq = THREE.MathUtils.clamp(st.baseFreqHz * d.doppler, 28, 3200);
-      const distAtten = THREE.MathUtils.clamp(120.0 / Math.max(24.0, d.dist), 0.06, 1.0);
+      const distAtten = THREE.MathUtils.clamp(750.0 / Math.max(140.0, d.dist), 0.05, 1.0);
       const beam = THREE.MathUtils.clamp(Math.pow(d.doppler, 1.05), 0.22, 2.2);
-      const targetGain = 0.072 * distAtten * beam;
+      const targetGain = 0.048 * distAtten * beam;
 
       v.osc.frequency.setTargetAtTime(heardFreq, now, 0.04);
       v.subOsc.frequency.setTargetAtTime(heardFreq * 0.5, now, 0.04);
@@ -420,11 +424,11 @@ export class RelativisticAudioEngine {
       const ergoBoost = metrics.inErgosphere ? 1.6 : 1.0;
       const baseKerrHz = 54.0 + metrics.frameDragSpeed * 42.0;
       const heardKerrHz = THREE.MathUtils.clamp(baseKerrHz * dK.doppler, 24, 900);
-      const atten = THREE.MathUtils.clamp(140.0 / Math.max(22.0, dK.dist), 0.10, 1.25);
+      const atten = THREE.MathUtils.clamp(650.0 / Math.max(85.0, dK.dist), 0.08, 1.25);
       this.kerrVoice.osc.frequency.setTargetAtTime(heardKerrHz, now, 0.05);
       this.kerrVoice.subOsc.frequency.setTargetAtTime(heardKerrHz * 0.5, now, 0.05);
       this.kerrVoice.filter.frequency.setTargetAtTime(THREE.MathUtils.clamp(heardKerrHz * 3.6, 120, 2200), now, 0.06);
-      this.kerrVoice.gain.gain.setTargetAtTime(0.11 * atten * ergoBoost, now, 0.08);
+      this.kerrVoice.gain.gain.setTargetAtTime(0.075 * atten * ergoBoost, now, 0.08);
       this.kerrVoice.panner.pan.setTargetAtTime(THREE.MathUtils.clamp(dK.aberratedDir.dot(this.tmpRight), -0.95, 0.95), now, 0.05);
     }
 
@@ -443,7 +447,7 @@ export class RelativisticAudioEngine {
       const strainMag = Math.hypot(metrics.gwStrainPlus, metrics.gwStrainCross);
       // Modulate using exact retarded-time phase (t_ret = t - r/c), NOT instantaneous orbital phase!
       const gwMod = 0.55 + 0.45 * Math.abs(Math.cos(metrics.gwRetardedPhase2));
-      const gwGain = THREE.MathUtils.clamp(strainMag * 28.0 * gwMod, 0.025, 0.19);
+      const gwGain = THREE.MathUtils.clamp(strainMag * 20.0 * gwMod, 0.018, 0.13);
 
       this.bbhVoice.osc.frequency.setTargetAtTime(heardGwHz, now, 0.03);
       this.bbhVoice.subOsc.frequency.setTargetAtTime(heardGwHz * 0.5, now, 0.03);
@@ -463,10 +467,10 @@ export class RelativisticAudioEngine {
         1.0
       );
       const whFreq = THREE.MathUtils.clamp(329.63 * dW.doppler, 60, 2800);
-      const whAtten = THREE.MathUtils.clamp(42.0 / Math.max(10.0, dW.dist), 0.0, 1.0);
+      const whAtten = THREE.MathUtils.clamp(68.0 / Math.max(12.0, dW.dist), 0.0, 1.0);
       this.whVoice.osc.frequency.setTargetAtTime(whFreq, now, 0.04);
       this.whVoice.subOsc.frequency.setTargetAtTime(whFreq * 0.75, now, 0.04);
-      this.whVoice.gain.gain.setTargetAtTime(0.08 * Math.pow(whAtten, 1.5), now, 0.07);
+      this.whVoice.gain.gain.setTargetAtTime(0.055 * Math.pow(whAtten, 1.5), now, 0.07);
       this.whVoice.panner.pan.setTargetAtTime(THREE.MathUtils.clamp(dW.aberratedDir.dot(this.tmpRight), -0.95, 0.95), now, 0.05);
     }
 
@@ -476,7 +480,7 @@ export class RelativisticAudioEngine {
       const thrusterHz = 72.0 + rapidity * 95.0 + yukiThrust * 48.0;
       this.thrusterOsc.frequency.setTargetAtTime(thrusterHz, now, 0.04);
       this.thrusterFilter.frequency.setTargetAtTime(180 + rapidity * 420 + yukiThrust * 260, now, 0.05);
-      const tGain = 0.016 + yukiThrust * 0.06 + Math.min(0.055, rapidity * 0.018);
+      const tGain = 0.012 + yukiThrust * 0.045 + Math.min(0.040, rapidity * 0.014);
       this.thrusterGain.gain.setTargetAtTime(tGain, now, 0.06);
     }
   }

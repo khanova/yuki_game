@@ -91,9 +91,9 @@ bool traceThreeBodyStars(
     float muLimb = max(0.0, dot(N, -baseRd));
 
     // Boiling animated 3D convective solar photosphere granulation + dark cool starspots!
-    vec3 pGran = N * 5.2 + vec3(uCoordTime * 0.22, -uCoordTime * 0.16, uCoordTime * 0.18);
+    vec3 pGran = N * 7.5 + vec3(uCoordTime * 0.18, -uCoordTime * 0.13, uCoordTime * 0.15);
     float g1 = fbm3(pGran);
-    float g2 = fbm3(N * 14.0 - vec3(uCoordTime * 0.42));
+    float g2 = fbm3(N * 20.0 - vec3(uCoordTime * 0.34));
     float cells = smoothstep(0.24, 0.80, g1 * 0.65 + g2 * 0.35);
 
     float limb = 0.38 + 0.62 * pow(max(muLimb, 1e-5), 0.62);

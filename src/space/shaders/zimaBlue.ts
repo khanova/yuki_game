@@ -83,7 +83,7 @@ vec2 warpZimaMetricCoords(
   gwCrest = 0.0;
 
   if (!isBbhTile) {
-    float rH = max(length(sampleWorld - uKerrCenter), 24.0);
+    float rH = max(length(sampleWorld - uKerrCenter), 90.0);
     float psiLoc = 1.0 + uKerrM / (2.0 * rH);
     float psiRef = 1.0 + uKerrM / (2.0 * r0);
     float psiRatio2 = sq(psiLoc / psiRef);
@@ -91,24 +91,24 @@ vec2 warpZimaMetricCoords(
 
     // Kerr gravitomagnetic Lense-Thirring differential twist (stronger near center closer to ergosphere!)
     float rNorm2 = clamp(dot(q, q), 0.0, 2.0);
-    float ltTwist = (uKerrM * uKerrA / max(rH * rH, 100.0)) * 28.0 * (1.0 - 0.36 * rNorm2);
+    float ltTwist = (uKerrM * uKerrA / max(rH * rH, 1600.0)) * 28.0 * (1.0 - 0.36 * rNorm2);
     float cl = cos(ltTwist);
     float sl = sin(ltTwist);
     q = vec2(q.x * cl - q.y * sl, q.x * sl + q.y * cl);
   } else {
     if (uBbhMerged < 0.5) {
-      float d1 = max(length(sampleWorld - uBbhPos1), 16.0);
-      float d2 = max(length(sampleWorld - uBbhPos2), 16.0);
+      float d1 = max(length(sampleWorld - uBbhPos1), 55.0);
+      float d2 = max(length(sampleWorld - uBbhPos2), 55.0);
       float psiLoc = 1.0 + 0.5 * uBbhM1 / d1 + 0.5 * uBbhM2 / d2;
       float psiRef = 1.0 + 0.5 * (uBbhM1 + uBbhM2) / r0;
       vec3 tidalVec =
         (uBbhM1 / (d1 * d1 * d1)) * (uBbhPos1 - sampleWorld) +
         (uBbhM2 / (d2 * d2 * d2)) * (uBbhPos2 - sampleWorld);
       vec2 tidalUV = vec2(dot(tidalVec, tileRight), dot(tidalVec, tileUp));
-      q = q * mix(1.0, sq(psiLoc / psiRef), 5.0) + tidalUV * 120.0;
+      q = q * mix(1.0, sq(psiLoc / psiRef), 5.0) + tidalUV * 440.0;
     } else {
       float Mf = (uBbhM1 + uBbhM2) * 0.952;
-      float rH = max(length(sampleWorld - uBbhCenter), 20.0);
+      float rH = max(length(sampleWorld - uBbhCenter), 70.0);
       float psiLoc = 1.0 + 0.5 * Mf / rH;
       float psiRef = 1.0 + 0.5 * Mf / r0;
       q *= mix(1.0, sq(psiLoc / psiRef), 5.0);
@@ -117,7 +117,7 @@ vec2 warpZimaMetricCoords(
     // Exact pole-free 3D Transverse-Traceless (TT-gauge) quadrupole GW strain h_ij^TT at retarded time t - r/c
     // with true GR inclination dependence (h_+ ~ (1 + cos^2 iota)/2, h_x ~ cos iota) and strict transversality!
     vec3 rVec = sampleWorld - uBbhCenter;
-    float rD = max(length(rVec), 28.0);
+    float rD = max(length(rVec), 95.0);
     vec3 kLoc = safeNormalize(uBbhBasis * rVec, vec3(0.0, 1.0, 0.0));
     float phase2 = uBbhPhase * 2.0 - uBbhGwOmega * (rD / uCLight);
     vec3 rAxisLoc = uBbhBasis * tileRight;
@@ -163,7 +163,7 @@ bool intersectZimaBlueTile(
   float denom = dot(rd, tileNormal);
   if (abs(denom) < 1e-4) return false;
   float tCur = dot(retCenter - ro, tileNormal) / denom;
-  if (tCur < minT - 48.0 || tCur > maxT + 48.0) return false;
+  if (tCur < minT - 160.0 || tCur > maxT + 160.0) return false;
 
   vec3 hitP = ro + rd * tCur;
   vec3 dLocal = hitP - retCenter;
@@ -177,7 +177,7 @@ bool intersectZimaBlueTile(
     ? (uBbhMerged < 0.5 ? (uBbhM1 + uBbhM2) : (uBbhM1 + uBbhM2) * 0.952)
     : uKerrM;
   vec3 toBh = orbitCenter - retCenter;
-  float r0 = max(length(toBh), 24.0);
+  float r0 = max(length(toBh), 90.0);
   vec3 radToBh = toBh / r0;
   float bowDir = clamp(dot(radToBh, tileNormal), -1.0, 1.0);
   float flamm0 = 2.0 * sqrt(max(1e-4, 2.0 * massM * max(r0 - 2.0 * massM, 1.0)));
@@ -191,11 +191,11 @@ bool intersectZimaBlueTile(
   for (int iter = 0; iter < 4; iter++) {
     vec3 pOffset = tileRight * planarUV.x + tileUp * planarUV.y;
     planeRel = (retCenter + pOffset) - orbitCenter;
-    rLoc = max(length(planeRel), 24.0);
+    rLoc = max(length(planeRel), 90.0);
     float flammLoc = 2.0 * sqrt(max(1e-4, 2.0 * massM * max(rLoc - 2.0 * massM, 1.0)));
     float zSurf = -bowStrength * (flammLoc - flamm0);
     if (isBbhTile) {
-      float rGw = max(rLoc, 28.0);
+      float rGw = max(rLoc, 95.0);
       vec3 kTileLoc = safeNormalize(uBbhBasis * planeRel, vec3(0.0, 1.0, 0.0));
       float phTile = uBbhPhase * 2.0 - uBbhGwOmega * (rGw / uCLight);
       float hTileScale = clamp((uBbhGwAmp / rGw) * 52.0, 0.0, 0.16);
@@ -204,8 +204,8 @@ bool intersectZimaBlueTile(
     }
     if (useWeakCurve && tCur > 0.01) {
       vec3 geoP, geoD;
-      weakFieldGeodesicStep(ro, rd, orbitCenter, massM, min(tCur, 520.0), geoP, geoD);
-      dGeoPos = geoP - (ro + rd * min(tCur, 520.0));
+      weakFieldGeodesicStep(ro, rd, orbitCenter, massM, min(tCur, 4500.0), geoP, geoD);
+      dGeoPos = geoP - (ro + rd * min(tCur, 4500.0));
     } else {
       dGeoPos = vec3(0.0);
     }
@@ -356,15 +356,15 @@ bool intersectZimaBlueTile(
   float alphaTile = 1.0;
   if (isBbhTile) {
     if (uBbhMerged < 0.5) {
-      float d1h = max(length(hitP - uBbhPos1), 16.0);
-      float d2h = max(length(hitP - uBbhPos2), 16.0);
+      float d1h = max(length(hitP - uBbhPos1), 55.0);
+      float d2h = max(length(hitP - uBbhPos2), 55.0);
       alphaTile = sqrt(max(0.25, 1.0 - 2.0 * (uBbhM1 / d1h + uBbhM2 / d2h)));
     } else {
-      float rH = max(length(hitP - uBbhCenter), 16.0);
+      float rH = max(length(hitP - uBbhCenter), 60.0);
       alphaTile = sqrt(max(0.25, 1.0 - 2.0 * ((uBbhM1 + uBbhM2) * 0.952) / rH));
     }
   } else {
-    float rH = max(length(hitP - uKerrCenter), 20.0);
+    float rH = max(length(hitP - uKerrCenter), 80.0);
     alphaTile = sqrt(max(0.25, 1.0 - 2.0 * uKerrM / rH));
   }
 

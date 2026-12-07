@@ -28,6 +28,7 @@ import { createGameChatUI } from './chat/chatCoordinator';
 import { YukiChatUI } from './ui/chatUI';
 import { RelativisticPhysicsEngine, ObserverRelativityMetrics } from './space/relativityPhysics';
 import { SpaceLevelManager } from './space/spaceLevel';
+import { SpaceNavigationController, SpaceTargetId } from './space/spaceNavigation';
 import { WormholeTransitionOverlay } from './space/wormholeTransition';
 import { applyViewPreset } from './viewPresets';
 
@@ -35,16 +36,28 @@ async function initGame() {
   const container = document.getElementById('game-container')!;
   const hudRoot = document.getElementById('hud-root')!;
 
-  // 1. High-Performance WebGL2 Renderer tuned for NVIDIA GB10 GPU (with Firefox VRAM/TDR protection!)
+  // 1. High-Performance WebGL2 Renderer tuned for NVIDIA GB10 GPU (with Laptop iGPU/No-GPU preset & Firefox protection!)
   const isFirefox = /firefox/i.test(navigator.userAgent);
   const renderer = new THREE.WebGLRenderer({
     antialias: !isFirefox,
     powerPreference: 'high-performance',
   });
   let currentGraphicsPreset: GraphicsPreset = 'ultra';
+  let spaceBgResScale = 1.0;
+  let laptopOceanDpr = 1.0;
+  let laptopSpaceBgScale = 0.75;
   let contextLost = false;
+  const computeSpaceQualityScale = (preset: GraphicsPreset): number => {
+    if (preset === 'ultra') return isFirefox ? 0.85 : 1.0;
+    if (preset === 'high') return 0.75;
+    if (preset === 'balanced') return 0.65;
+    return 0.62;
+  };
   const computeTargetPixelRatio = (spaceMode: boolean): number => {
     const dpr = window.devicePixelRatio || 1;
+    if (currentGraphicsPreset === 'laptop') {
+      return Math.min(dpr, spaceMode ? 1.0 : laptopOceanDpr);
+    }
     const presetCap =
       currentGraphicsPreset === 'ultra' ? 2.0 : currentGraphicsPreset === 'high' ? 1.35 : 1.0;
     const browserCap = isFirefox ? (spaceMode ? 1.0 : 1.25) : spaceMode ? 1.25 : 2.0;
@@ -81,9 +94,10 @@ async function initGame() {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(56, window.innerWidth / window.innerHeight, 0.2, 650);
 
-  // 3. Relativistic Physics Engine, Space Level Ray-Tracer & Morris-Thorne Traversal Overlay
+  // 3. Relativistic Physics Engine, Space Level Ray-Tracer, Lock-On/Autopilot & Morris-Thorne Traversal Overlay
   const physics = new RelativisticPhysicsEngine();
   const spaceLevel = new SpaceLevelManager();
+  const spaceNav = new SpaceNavigationController();
   scene.add(spaceLevel.foregroundGroup);
   const wormholeTransition = new WormholeTransitionOverlay();
 
@@ -125,14 +139,26 @@ async function initGame() {
   let hud!: GameHUD;
 
   const wormholeCave = new WormholeCave({
+    onSealDiscovered: () => {
+      audio.playLatticeSealBounce();
+      sparkCave.setSignalBeaconActive(true);
+      hud.showSealEchoToast(
+        '🔒 Sealed by ML-KEM-1024 Lattice Cryptography! A decryption signal from DGX Spark appeared on your compass — swim over and ask Spark for the keys!'
+      );
+      yuki.recordEvent(
+        'You just discovered a glowing hexagonal ML-KEM-1024 cryptographic barrier sealing a mysterious basalt sea-cave! Your compass now shows a signal from DGX Spark across the lagoon — swim over and ask Spark for the decryption keys.'
+      );
+    },
     onBlockedBySeal: () => {
       audio.playLatticeSealBounce();
+      sparkCave.setSignalBeaconActive(true);
       hud.showSealEchoToast(
-        '🔒 Sealed by ML-KEM-1024 Lattice Cryptography! Visit DGX Spark in Spark Grotto (northwest cave) for the decryption keys.'
+        '🔒 Sealed by ML-KEM-1024 Lattice Cryptography! Follow the DGX Spark signal across the lagoon (↓5m) and ask Spark for the decryption keys.'
       );
     },
     onSealUnlocked: () => {
       audio.playLatticeSealUnlock();
+      sparkCave.setSignalBeaconActive(false);
       hud.showSealEchoToast(
         '🔓 ML-KEM-1024 Lattice Key Verified! Wormhole Cave seal dissolved — swim inside to enter Relativistic Space!'
       );
@@ -162,7 +188,10 @@ async function initGame() {
 
   const chatSession = new YukiChatSession();
   const encounterSession = createOttoRelaySession();
-  const sparkSession = createSparkRelaySession();
+  const sparkSession = createSparkRelaySession(() => ({
+    sealDiscovered: wormholeCave.sealDiscovered,
+    hasLatticeKey: wormholeCave.hasLatticeKey,
+  }));
   const relaySessions: WhisperRelaySession[] = [encounterSession, sparkSession];
 
   hud = new GameHUD(hudRoot, {
@@ -190,13 +219,48 @@ async function initGame() {
       physics.resetBinaryInspiral();
       hud.showSealEchoToast('🕳️ Binary Black Hole Inspiral Reset — Listen for the LIGO Gravitational-Wave Chirp!');
     },
+    onSelectSpaceTarget: (id: SpaceTargetId) => {
+      if (!inSpaceLevel || modalPaused || chatActive) return;
+      const t = spaceNav.getTargetById(id, physics);
+      if (!t) return;
+      if (spaceNav.lockedTargetId === id) {
+        spaceNav.unlock();
+        hud.showSealEchoToast('🔓 Target Lock Released');
+      } else {
+        spaceNav.lockTarget(id);
+        hud.showSealEchoToast(`🎯 Locked onto ${t.label} — Press [P] for Autopilot or [L] to Unlock`);
+      }
+    },
+    onToggleSpaceAutopilot: () => {
+      if (!inSpaceLevel || modalPaused || chatActive) return;
+      const m = lastSpaceMetrics ?? physics.computeObserverMetrics(yuki.position, yuki.velocity);
+      const res = spaceNav.toggleAutopilot(camera, physics, m);
+      if (res.engaged && res.targetLabel) {
+        hud.showSealEchoToast(`🚀 Autopilot Engaged → ${res.targetLabel} (Align · Accelerate · Retro-Brake)`);
+      } else {
+        hud.showSealEchoToast('⏹ Autopilot Disengaged — Manual Control Restored');
+      }
+    },
+    onUnlockSpaceTarget: () => {
+      if (!inSpaceLevel) return;
+      if (spaceNav.lockedTargetId) {
+        spaceNav.unlock();
+        hud.showSealEchoToast('🔓 Target Lock Released');
+      }
+    },
     onToggleMute: () => {
       const next = !audio.isMuted();
       audio.setMuted(next);
       return next;
     },
-    onMusicVolume: (v) => audio.setMusicVolume(v),
-    onSfxVolume: (v) => audio.setSfxVolume(v),
+    onVolumeChange: (v) => {
+      audio.setVolume(v);
+      try {
+        window.localStorage.setItem('yuki_audio_volume', String(v));
+      } catch {
+        // Ignore storage restrictions
+      }
+    },
     onSensitivity: (v) => {
       yuki.sensitivity = v;
     },
@@ -204,25 +268,7 @@ async function initGame() {
       yuki.invertY = v;
     },
     onGraphicsPreset: (preset: GraphicsPreset) => {
-      currentGraphicsPreset = preset;
-      if (preset === 'ultra') {
-        usePostProcessing = true;
-        bloomPass.enabled = true;
-        renderer.shadowMap.enabled = true;
-        spaceLevel.setQualityScale(isFirefox ? 0.85 : 1.0);
-      } else if (preset === 'high') {
-        usePostProcessing = true;
-        bloomPass.enabled = true;
-        renderer.shadowMap.enabled = true;
-        spaceLevel.setQualityScale(0.75);
-      } else {
-        usePostProcessing = false;
-        renderer.shadowMap.enabled = false;
-        spaceLevel.setQualityScale(0.58);
-      }
-      renderer.setPixelRatio(computeTargetPixelRatio(inSpaceLevel));
-      composer.setSize(window.innerWidth, window.innerHeight);
-      bloomPass.setSize(window.innerWidth, window.innerHeight);
+      applyGraphicsPreset(preset, true);
     },
     onModalToggle: (open) => {
       modalPaused = open;
@@ -235,6 +281,82 @@ async function initGame() {
     },
   });
   hud.setGpuName(gpuName);
+  try {
+    const savedVol = parseFloat(window.localStorage.getItem('yuki_audio_volume') ?? '');
+    if (Number.isFinite(savedVol) && savedVol >= 0 && savedVol <= 1) {
+      audio.setVolume(savedVol);
+      hud.setVolumeValue(savedVol);
+    }
+  } catch {
+    // Ignore storage restrictions
+  }
+
+  const detectInitialGraphicsPreset = (gpu: string): GraphicsPreset => {
+    try {
+      const saved = window.localStorage.getItem('yuki_graphics_preset');
+      if (saved === 'ultra' || saved === 'high' || saved === 'balanced' || saved === 'laptop') {
+        return saved;
+      }
+    } catch {
+      // Ignore storage restrictions
+    }
+    if (/swiftshader|llvmpipe|softpipe|microsoft basic|warp|intel|uhd|iris|hd graphics|mali|adreno/i.test(gpu)) {
+      return 'laptop';
+    }
+    return 'ultra';
+  };
+
+  const applyGraphicsPreset = (preset: GraphicsPreset, persist: boolean) => {
+    currentGraphicsPreset = preset;
+    const isLaptop = preset === 'laptop';
+    if (preset === 'ultra') {
+      usePostProcessing = true;
+      bloomPass.enabled = true;
+      renderer.shadowMap.enabled = true;
+      spaceBgResScale = 1.0;
+    } else if (preset === 'high') {
+      usePostProcessing = true;
+      bloomPass.enabled = true;
+      renderer.shadowMap.enabled = true;
+      spaceBgResScale = 1.0;
+    } else if (preset === 'balanced') {
+      usePostProcessing = false;
+      bloomPass.enabled = false;
+      renderer.shadowMap.enabled = false;
+      spaceBgResScale = 0.88;
+    } else {
+      // Laptop (iGPU — e.g. Intel Iris Xe / AMD Radeon iGPU):
+      // Crisp 1.0 DPR + full Ocean water visuals on a 140x140 mesh, no shadows/bloom,
+      // 75% Space ray-tracer behind native-res Spacesuit Yuki & HUD, with gentle adaptive DRS!
+      usePostProcessing = false;
+      bloomPass.enabled = false;
+      renderer.shadowMap.enabled = false;
+      laptopOceanDpr = 1.0;
+      laptopSpaceBgScale = 0.75;
+      spaceBgResScale = laptopSpaceBgScale;
+    }
+
+    const isSoftwareGpu = /swiftshader|llvmpipe|softpipe|microsoft basic|warp/i.test(gpuName);
+    oceanSurface.setLowPowerMode(isLaptop, isLaptop && isSoftwareGpu);
+    particles.setLowPowerMode(isLaptop);
+    spaceLevel.setQualityScale(computeSpaceQualityScale(preset));
+    renderer.setPixelRatio(computeTargetPixelRatio(inSpaceLevel));
+    if (usePostProcessing) {
+      composer.setSize(window.innerWidth, window.innerHeight);
+      bloomPass.setSize(window.innerWidth, window.innerHeight);
+    }
+    hud.setActiveGraphicsPreset(preset);
+
+    if (persist) {
+      try {
+        window.localStorage.setItem('yuki_graphics_preset', preset);
+      } catch {
+        // Ignore storage restrictions
+      }
+    }
+  };
+
+  applyGraphicsPreset(detectInitialGraphicsPreset(gpuName), false);
 
   chatUI = createGameChatUI({
     hudRoot,
@@ -331,12 +453,52 @@ async function initGame() {
 
   hud.setReady();
 
-  // Optional Space Level camera aim helper (keys 1-4) so exploring vast 3D relativistic space is effortless!
+  // Pre-compile & warm up the heavy Space ray-tracer + Wormhole + Spacesuit shaders asynchronously
+  // on a background thread right after Ocean loads so crossing the Wormhole renders Space on frame 1!
+  const oceanOnlyObjects: THREE.Object3D[] = [
+    skyAndLights.group,
+    skyAndLights.sunLight,
+    skyAndLights.hemiLight,
+    environment.group,
+    oceanSurface.mesh,
+    oceanBorders.group,
+    sparkCave.group,
+    wormholeCave.group,
+    particles.group,
+    otto.group,
+    marineLife.group,
+  ];
+  window.setTimeout(() => {
+    if (contextLost || inSpaceLevel) return;
+    void wormholeTransition
+      .warmUp(renderer)
+      .then(() => {
+        if (contextLost || inSpaceLevel) return;
+        return spaceLevel.warmUp(renderer, scene, camera, yuki.getSpaceModelRoot(), oceanOnlyObjects);
+      })
+      .catch(() => {
+        // Non-fatal fallback: WebGL will still compile on demand
+      });
+  }, 350);
+
+  // Optional Space Level camera aim helper (used by presets & instant snap)
   const aimCameraAt = (target: THREE.Vector3) => {
     const d = target.clone().sub(yuki.position);
     const horiz = Math.max(Math.hypot(d.x, d.z), 0.001);
     yuki.camYaw = Math.atan2(-d.x, -d.z);
     yuki.camPitch = THREE.MathUtils.clamp(-Math.atan2(d.y, horiz) + 0.06, -0.75, 0.85);
+  };
+
+  const toggleQuickLock = (id: SpaceTargetId) => {
+    if (spaceNav.lockedTargetId === id) {
+      spaceNav.unlock();
+      hud.showSealEchoToast('🔓 Target Lock Released');
+      return;
+    }
+    const target = spaceNav.getTargetById(id, physics);
+    if (!target) return;
+    spaceNav.lockTarget(id);
+    hud.showSealEchoToast(`🎯 Locked onto ${target.label} — Press [P] for Autopilot`);
   };
 
   window.addEventListener('keydown', (e) => {
@@ -345,17 +507,54 @@ async function initGame() {
     if (tag === 'input' || tag === 'textarea') return;
     if (inSpaceLevel) {
       if (e.code === 'Digit1') {
-        aimCameraAt(physics.kerr.center);
-        hud.showSealEchoToast('🌀 Aligned toward Spinning Kerr Black Hole (a* = 0.96)');
+        toggleQuickLock('kerr');
       } else if (e.code === 'Digit2') {
-        aimCameraAt(physics.starsBarycenter);
-        hud.showSealEchoToast('✨ Aligned toward Non-Collapsing 1PN EIH 3-Body Star System');
+        toggleQuickLock('stars');
       } else if (e.code === 'Digit3') {
-        aimCameraAt(physics.bbh.center);
-        hud.showSealEchoToast('🕳️ Aligned toward Two Merging Binary Black Holes');
+        toggleQuickLock('bbh');
       } else if (e.code === 'Digit4') {
-        aimCameraAt(physics.wormhole.center);
-        hud.showSealEchoToast('🌌 Aligned toward Morris–Thorne Return Wormhole');
+        toggleQuickLock('wormhole');
+      } else if (e.code === 'KeyL') {
+        e.preventDefault();
+        const m = lastSpaceMetrics ?? physics.computeObserverMetrics(yuki.position, yuki.velocity);
+        const near = spaceNav.findNearestTargetToReticle(camera, physics, m, 0.30);
+        if (near && near.id !== spaceNav.lockedTargetId) {
+          spaceNav.lockTarget(near.id);
+          hud.showSealEchoToast(`🎯 Locked onto ${near.label} — Press [P] for Autopilot`);
+        } else if (spaceNav.lockedTargetId) {
+          spaceNav.unlock();
+          hud.showSealEchoToast('🔓 Target Lock Released');
+        } else {
+          const fallback = spaceNav.findNearestTargetToReticle(camera, physics, m, 0.70);
+          if (fallback) {
+            spaceNav.lockTarget(fallback.id);
+            hud.showSealEchoToast(`🎯 Locked onto ${fallback.label} — Press [P] for Autopilot`);
+          } else {
+            hud.showSealEchoToast('👀 Look near a star, black hole, or tile and press [L] — or press [Tab] to cycle targets!');
+          }
+        }
+      } else if (e.code === 'Tab') {
+        e.preventDefault();
+        const nextId = spaceNav.cycleTarget();
+        const nextT = spaceNav.getTargetById(nextId, physics);
+        if (nextT) {
+          hud.showSealEchoToast(`🎯 Locked onto ${nextT.label} — Press [P] for Autopilot`);
+        }
+      } else if (e.code === 'KeyP') {
+        e.preventDefault();
+        const m = lastSpaceMetrics ?? physics.computeObserverMetrics(yuki.position, yuki.velocity);
+        const res = spaceNav.toggleAutopilot(camera, physics, m);
+        if (res.engaged && res.targetLabel) {
+          hud.showSealEchoToast(`🚀 Autopilot Engaged → ${res.targetLabel} (Align · Accelerate · Retro-Brake)`);
+        } else {
+          hud.showSealEchoToast('⏹ Autopilot Disengaged — Manual Control Restored');
+        }
+      } else if (e.code === 'KeyU' || e.code === 'Backspace') {
+        if (spaceNav.lockedTargetId) {
+          e.preventDefault();
+          spaceNav.unlock();
+          hud.showSealEchoToast('🔓 Target Lock Released');
+        }
       }
     }
   });
@@ -380,29 +579,39 @@ async function initGame() {
     marineLife.group.visible = showOcean;
 
     spaceLevel.setActive(toSpace);
-    spaceLevel.setQualityScale(
-      currentGraphicsPreset === 'ultra' ? (isFirefox ? 0.85 : 1.0) : currentGraphicsPreset === 'high' ? 0.75 : 0.58
-    );
+    spaceLevel.setQualityScale(computeSpaceQualityScale(currentGraphicsPreset));
     renderer.setPixelRatio(computeTargetPixelRatio(toSpace));
-    composer.setSize(window.innerWidth, window.innerHeight);
-    bloomPass.setSize(window.innerWidth, window.innerHeight);
+    if (usePostProcessing) {
+      composer.setSize(window.innerWidth, window.innerHeight);
+      bloomPass.setSize(window.innerWidth, window.innerHeight);
+    }
     spaceBgPass.enabled = toSpace;
     renderPass.clear = !toSpace;
     renderPass.clearDepth = toSpace;
     bloomPass.strength = toSpace ? 0.34 : 0.22;
     bloomPass.threshold = toSpace ? 0.90 : 1.12;
     renderer.toneMappingExposure = toSpace ? 1.04 : 0.94;
+    camera.far = toSpace ? 25000 : 650;
+    camera.updateProjectionMatrix();
 
     if (toSpace) {
+      spaceNav.reset();
       // Snapshot clocks on crossing into Space so returning through the wormhole manifests the Twin Paradox!
       spaceEntryProperTime = physics.properTime;
       spaceEntryCoordTime = physics.coordTime;
       // Emerging from the Space-side Morris-Thorne Wormhole facing -Z straight at the Spinning Kerr Black Hole,
       // 3-Body Star System on the left, Merging Binary Black Holes on the right, Return Wormhole right behind!
       yuki.setSpaceMode(true, new THREE.Vector3(0, 0, 24), Math.PI);
+      // Immediately align camera & space ray-tracer uniforms at the wormhole midpoint so frame 1 is spotless!
+      yuki.snapCamera(camera);
+      const entryMetrics = physics.computeObserverMetrics(yuki.position, yuki.velocity);
+      lastSpaceMetrics = entryMetrics;
+      spaceLevel.update(0, camera, yuki.group, yuki.position, 0.1, physics, entryMetrics);
+      yuki.setSpaceGwStrainMatrix(spaceLevel.currentGwStrainMat);
       yuki.recordEvent('You just crossed through the Morris-Thorne traversable wormhole into curved relativistic deep space wearing your pressurized seal spacesuit!');
-      hud.showSealEchoToast('🌌 Entered Relativistic Spacetime via Morris–Thorne Wormhole — Spacesuit Online!');
+      hud.showSealEchoToast('🌌 Entered Relativistic Spacetime via Morris–Thorne Wormhole — Press [L] to Lock On, [P] for Autopilot!');
     } else {
+      spaceNav.reset();
       const dProper = Math.max(0, physics.properTime - spaceEntryProperTime);
       const dCoord = Math.max(0, physics.coordTime - spaceEntryCoordTime);
       const twinExtra = Math.max(0, dCoord - dProper);
@@ -410,6 +619,7 @@ async function initGame() {
       elapsed += twinExtra;
       const exitPose = wormholeCave.getExitSpawnPose();
       yuki.setSpaceMode(false, exitPose.pos, exitPose.yaw);
+      yuki.snapCamera(camera);
       if (twinExtra >= 1.5) {
         const msg = `Twin Paradox: ${dProper.toFixed(1)}s passed for Yuki, ${dCoord.toFixed(1)}s passed outside (+${twinExtra.toFixed(1)}s)!`;
         yuki.recordEvent(`You returned through the Morris-Thorne wormhole to the Ocean Sanctuary! ${msg}`);
@@ -463,6 +673,7 @@ async function initGame() {
     wormholeCave,
     physics,
     spaceLevel,
+    spaceNav,
     marineLife,
     environment,
     oceanBorders,
@@ -505,11 +716,51 @@ async function initGame() {
   const deepAbyss = new THREE.Color('#020d26');
 
   const clock = new THREE.Clock();
+  let fpsAccumTime = 0;
+  let fpsFrames = 0;
+  let smoothedFps = 60;
 
   function animate() {
     requestAnimationFrame(animate);
     if (contextLost) return;
-    const dt = Math.min(clock.getDelta(), 0.05);
+    const rawDt = clock.getDelta();
+    const dt = Math.min(rawDt, 0.05);
+
+    // Lightweight rolling FPS meter & gentle Dynamic Resolution Scaling (DRS) in Laptop preset!
+    fpsAccumTime += Math.min(rawDt, 0.25);
+    fpsFrames += 1;
+    if (fpsAccumTime >= 0.55) {
+      const instFps = fpsFrames / Math.max(fpsAccumTime, 1e-4);
+      smoothedFps = smoothedFps * 0.45 + instFps * 0.55;
+      fpsAccumTime = 0;
+      fpsFrames = 0;
+
+      if (currentGraphicsPreset === 'laptop' && gameStarted && !modalPaused && !wormholeTransition.isActive()) {
+        if (inSpaceLevel) {
+          if (smoothedFps < 42 && laptopSpaceBgScale > 0.62) {
+            laptopSpaceBgScale = Math.max(0.62, +(laptopSpaceBgScale - 0.04).toFixed(2));
+          } else if (smoothedFps > 55 && laptopSpaceBgScale < 0.86) {
+            laptopSpaceBgScale = Math.min(0.86, +(laptopSpaceBgScale + 0.03).toFixed(2));
+          }
+        } else {
+          const prevDpr = laptopOceanDpr;
+          if (smoothedFps < 42 && laptopOceanDpr > 0.80) {
+            laptopOceanDpr = Math.max(0.80, +(laptopOceanDpr - 0.05).toFixed(2));
+          } else if (smoothedFps > 55 && laptopOceanDpr < 1.0) {
+            laptopOceanDpr = Math.min(1.0, +(laptopOceanDpr + 0.04).toFixed(2));
+          }
+          if (laptopOceanDpr !== prevDpr) {
+            renderer.setPixelRatio(computeTargetPixelRatio(false));
+          }
+        }
+      }
+
+      const scaleInfo = inSpaceLevel
+        ? `BG ${Math.round((currentGraphicsPreset === 'laptop' ? laptopSpaceBgScale : spaceBgResScale) * 100)}% · DPR ${renderer.getPixelRatio().toFixed(2)}`
+        : `DPR ${renderer.getPixelRatio().toFixed(2)}`;
+      hud.setPerfReadout(smoothedFps, scaleInfo);
+    }
+
     if (!modalPaused) {
       elapsed += dt;
       portalCooldown = Math.max(0, portalCooldown - dt);
@@ -519,20 +770,29 @@ async function initGame() {
 
     if (inSpaceLevel) {
       if (!modalPaused && !wormholeTransition.isActive()) {
-        const { metrics } = yuki.updateSpace(dt, camera, physics);
+        const flight = yuki.updateSpace(dt, camera, physics, spaceNav);
+        const { metrics } = flight;
         lastSpaceMetrics = metrics;
         spaceLevel.update(dt, camera, yuki.group, yuki.position, yuki.spaceThrustLevel, physics, metrics);
         yuki.setSpaceGwStrainMatrix(spaceLevel.currentGwStrainMat);
         audio.updateSpaceAudio(dt, camera, yuki.position, yuki.spaceThrustLevel, physics, metrics);
 
+        if (flight.autopilotDisengagedByInput) {
+          hud.showSealEchoToast('⏹ Manual Override — Autopilot Disengaged');
+        } else if (flight.autopilotArrivedLabel) {
+          hud.showSealEchoToast(`✨ Arrived at ${flight.autopilotArrivedLabel} — Autopilot Disengaged!`);
+        }
+
         if (gameStarted) {
-          const beacons = spaceLevel.computeAberratedBeacons(camera, physics, metrics);
-          hud.updateSpaceTelemetry(metrics, physics.bbh.phase, yuki.geodesicFreeFall, beacons);
+          const beacons = spaceLevel.computeAberratedBeacons(camera, physics, metrics, spaceNav);
+          const navHud = spaceNav.computeHudState(camera, yuki.position, yuki.velocity, physics, metrics);
+          hud.updateSpaceTelemetry(metrics, physics.bbh.phase, yuki.geodesicFreeFall, beacons, navHud);
           hud.setNearbySealPrompt(null);
         }
 
         // Check event horizon crossing (safe relativistic Hawking-horizon rescue back to wormhole entry!)
         if (metrics.crossedHorizon) {
+          spaceNav.reset();
           yuki.setSpaceMode(true, new THREE.Vector3(0, 0, 24), Math.PI);
           hud.showSealEchoToast('🕳️ Crossed Event Horizon — Spacetime Rescue back to Morris–Thorne Wormhole Entry!');
         } else if (
@@ -553,8 +813,9 @@ async function initGame() {
       if (usePostProcessing) {
         composer.render();
       } else {
+        const bgScale = currentGraphicsPreset === 'laptop' ? laptopSpaceBgScale : spaceBgResScale;
         renderer.autoClear = true;
-        renderer.render(spaceLevel.bgScene, spaceLevel.bgCamera);
+        spaceLevel.renderBackground(renderer, bgScale);
         renderer.autoClear = false;
         renderer.clearDepth();
         renderer.render(scene, camera);
@@ -614,16 +875,41 @@ async function initGame() {
 
     if (gameStarted) {
       hud.updateTelemetry(-yuki.position.y, yuki.currentSpeed, yuki.stamina, yuki.isAirborne, yuki.staminaExhausted);
-      if (wormholeCave.hasLatticeKey) {
+      if (wormholeCave.sealUnlocked) {
+        const dirThroat = describeShortDirection(yuki.position, yuki.forward, wormholeCave.wormholeWorldPos);
+        const distThroat = Math.round(yuki.position.distanceTo(wormholeCave.wormholeWorldPos));
+        hud.updateLatticeCompass(true, `Wormhole Open · ${distThroat}m (${dirThroat})`, '🌌', 'key');
+      } else if (wormholeCave.hasLatticeKey) {
         const dirHint = describeShortDirection(yuki.position, yuki.forward, wormholeCave.tunnelMouthWorldPos);
         const distCave = Math.round(yuki.position.distanceTo(wormholeCave.tunnelMouthWorldPos));
-        const statusStr = wormholeCave.sealUnlocked ? 'Unlocked' : 'ML-KEM Key';
         hud.updateLatticeCompass(
           true,
-          `${statusStr} · Wormhole Cave ${distCave}m (${dirHint})`
+          `ML-KEM Keys · Wormhole Cave ${distCave}m (${dirHint}, ↓7.5m)`,
+          '🔑',
+          'key'
+        );
+      } else if (wormholeCave.sealDiscovered) {
+        const targetPos = sparkCave.isInsideCave(yuki.position)
+          ? sparkCave.sparkWorldPos
+          : sparkCave.tunnelMouthWorldPos;
+        const dirSpark = describeShortDirection(yuki.position, yuki.forward, targetPos);
+        const distSpark = Math.round(yuki.position.distanceTo(targetPos));
+        const depthTag = sparkCave.isInsideCave(yuki.position) ? 'surface ↑' : '↓5m';
+        hud.updateLatticeCompass(
+          true,
+          `DGX Spark Signal · ${distSpark}m (${dirSpark}, ${depthTag})`,
+          '⚡',
+          'spark'
         );
       } else {
-        hud.updateLatticeCompass(false, '');
+        const dirAnomaly = describeShortDirection(yuki.position, yuki.forward, wormholeCave.tunnelMouthWorldPos);
+        const distAnomaly = Math.round(yuki.position.distanceTo(wormholeCave.tunnelMouthWorldPos));
+        hud.updateLatticeCompass(
+          true,
+          `Strange Resonance · ${distAnomaly}m (${dirAnomaly}, ↓7.5m)`,
+          '📡',
+          'anomaly'
+        );
       }
       if (!chatActive && !modalPaused) {
         if (sparkCave.isInteractableFrom(yuki.position)) {

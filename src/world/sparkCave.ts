@@ -123,7 +123,9 @@ export class SparkCave {
     SPARK_PEDESTAL_WORLD_Z
   );
   public readonly sparkForward = new THREE.Vector3(Math.sin(SPARK_CAVE_YAW), 0, Math.cos(SPARK_CAVE_YAW)).normalize();
+  public readonly tunnelMouthWorldPos: THREE.Vector3;
   public readonly interactRadius = 8.4;
+  public signalBeaconActive = false;
 
   private readonly cosYaw = Math.cos(SPARK_CAVE_YAW);
   private readonly sinYaw = Math.sin(SPARK_CAVE_YAW);
@@ -141,6 +143,9 @@ export class SparkCave {
   constructor() {
     this.group.position.set(SPARK_CAVE_X, 0, SPARK_CAVE_Z);
     this.group.rotation.y = SPARK_CAVE_YAW;
+
+    const mouthW = this.localToWorld(0.4, 20.4);
+    this.tunnelMouthWorldPos = new THREE.Vector3(mouthW.x, -5.0, mouthW.z);
 
     // Warm golden cavern dome fill + dedicated warm white key light so the champagne-gold DGX Spark gleams naturally!
     this.cavernWarmFill = new THREE.PointLight('#ffebd0', 2.4, 24, 1.35);
@@ -160,7 +165,7 @@ export class SparkCave {
     this.sparkLight.position.set(0.38, SPARK_PEDESTAL_TOP_Y + 0.22, PEDESTAL_LOCAL_Z + 0.62);
     this.group.add(this.sparkLight);
 
-    this.entranceGlowLight = new THREE.PointLight('#3ef5cf', 2.8, 28, 1.25);
+    this.entranceGlowLight = new THREE.PointLight('#3ef5cf', 2.4, 28, 1.25);
     this.entranceGlowLight.position.set(0.4, -5.0, 19.2);
     this.group.add(this.entranceGlowLight);
 
@@ -586,6 +591,10 @@ export class SparkCave {
     this.activity = activity;
   }
 
+  public setSignalBeaconActive(active: boolean): void {
+    this.signalBeaconActive = active;
+  }
+
   public update(time: number): void {
     let pulse: number;
     if (this.activity === 'thinking') {
@@ -603,7 +612,7 @@ export class SparkCave {
       this.ledMat.emissiveIntensity = 0.85 + pulse * (this.activity === 'idle' ? 0.45 : 1.15);
     }
     const crystalPulse = 0.92 + Math.sin(time * 1.8) * 0.16;
-    this.entranceGlowLight.intensity = 2.4 * crystalPulse;
+    this.entranceGlowLight.intensity = (this.signalBeaconActive ? 2.8 : 1.4) * crystalPulse;
     this.crystalAmbientLight.intensity = 1.85 * crystalPulse;
 
     if (this.caveIslandMat) {

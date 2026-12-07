@@ -32,14 +32,16 @@ export class ThreeBodyEihSolver {
   }
 
   private createStableHierarchicalTriple(barycenter: THREE.Vector3): StarBody[] {
-    const m1 = 0.44; // Rigel-A (Blue-White Giant, 21000 K)
-    const m2 = 0.30; // Sol-B   (Golden G-Star, 5200 K)
-    const m3 = 0.24; // Antares-C (Crimson-Amber Giant, 2800 K)
+    // Outer Wilds planetary-ready stellar scale: towering suns (R = 82..135u) with generous
+    // orbital room for walkable 25..65u planets around both the inner binary & outer crimson giant!
+    const m1 = 2.6; // Rigel-A (Blue Supergiant, 21000 K)
+    const m2 = 1.8; // Sol-B   (Golden G-Star, 5200 K)
+    const m3 = 1.4; // Antares-C (Crimson Giant, 2800 K)
     const m12 = m1 + m2;
     const mTot = m12 + m3;
 
-    const aIn = 44.0;
-    const aOut = 180.0; // a_out / a_in = 4.09 -> provably Hill-stable forever!
+    const aIn = 520.0;
+    const aOut = 3000.0; // a_out / a_in = 5.77 >> 3.1 -> provably Hill-stable forever with roomy planet zones!
 
     // Exact 1PN circular orbital speed correction: v = v_N * (1 - ((3 - eta)/2) * (M / a))
     const etaIn = (m1 * m2) / (m12 * m12);
@@ -76,7 +78,7 @@ export class ThreeBodyEihSolver {
         name: 'Rigel-A (Blue Supergiant)',
         spectralClass: 'B1 Ia',
         massG: m1,
-        radius: 10.6,
+        radius: 110.0,
         tempK: 21000,
         baseFreqHz: 261.63,
         pos: p1,
@@ -87,7 +89,7 @@ export class ThreeBodyEihSolver {
         name: 'Sol-B (Golden Main Sequence)',
         spectralClass: 'G2 V',
         massG: m2,
-        radius: 8.2,
+        radius: 82.0,
         tempK: 5200,
         baseFreqHz: 196.0,
         pos: p2,
@@ -98,7 +100,7 @@ export class ThreeBodyEihSolver {
         name: 'Antares-C (Crimson Giant)',
         spectralClass: 'K5 III',
         massG: m3,
-        radius: 11.4,
+        radius: 135.0,
         tempK: 2800,
         baseFreqHz: 146.83,
         pos: p3,

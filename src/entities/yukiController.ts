@@ -10,7 +10,8 @@ import { OceanParticles } from '../world/particles';
 import { YukiMood } from '../chat/yukiChat';
 import { RelativisticPhysicsEngine, ObserverRelativityMetrics } from '../space/relativityPhysics';
 import { animateYukiSkeleton } from './yukiSkeleton';
-import { stepYukiSpaceFlight, YukiSpaceFlightContext } from './yukiSpaceFlight';
+import { stepYukiSpaceFlight, YukiSpaceFlightContext, YukiSpaceFlightResult } from './yukiSpaceFlight';
+import { SpaceNavigationController } from '../space/spaceNavigation';
 
 export interface YukiCallbacks {
   onBark: (pos: THREE.Vector3) => void;
@@ -205,6 +206,10 @@ export class YukiController {
     this.group.rotation.y = this.yawAngle;
   }
 
+  public getSpaceModelRoot(): THREE.Object3D | null {
+    return this.spaceModelRoot;
+  }
+
   /**
    * Apply the local retarded-time 3D Transverse-Traceless (TT-gauge) quadrupole gravitational-wave
    * strain tensor M_world = I + 0.5 * h^TT to Yuki's 3D spacesuit (volume-preserving, zero GC!).
@@ -262,6 +267,18 @@ export class YukiController {
     ).multiplyScalar(this.camDistance);
     this.camTargetSmooth.copy(this.position).add(new THREE.Vector3(0, 0.55, 0)).addScaledVector(this.forward, 1.35);
     this.camPosSmooth.copy(this.camTargetSmooth).add(offset);
+  }
+
+  /**
+   * Immediately snap the active Three.js camera onto Yuki's smoothed third-person pose
+   * (used at the wormhole midpoint so Space/Ocean renders cleanly on frame 1 with zero camera jump).
+   */
+  public snapCamera(camera: THREE.PerspectiveCamera): void {
+    camera.position.copy(this.camPosSmooth);
+    camera.lookAt(this.camTargetSmooth);
+    camera.fov = this.inSpaceMode ? 58 : 56;
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
   }
 
   private bindInputListeners(): void {
@@ -792,8 +809,9 @@ export class YukiController {
   public updateSpace(
     dtProper: number,
     camera: THREE.PerspectiveCamera,
-    physics: RelativisticPhysicsEngine
-  ): { metrics: ObserverRelativityMetrics; dtCoord: number } {
+    physics: RelativisticPhysicsEngine,
+    nav?: SpaceNavigationController
+  ): YukiSpaceFlightResult {
     this.barkCooldown = Math.max(0, this.barkCooldown - dtProper);
     this.happySquintTimer = Math.max(0, this.happySquintTimer - dtProper);
     this.recentEventTimer = Math.max(0, this.recentEventTimer - dtProper);
@@ -828,7 +846,9 @@ export class YukiController {
       animateSkeleton: (dt, t) => this.animateSkeleton(dt, t),
     };
 
-    const res = stepYukiSpaceFlight(ctx, dtProper, camera, physics);
+    const res = stepYukiSpaceFlight(ctx, dtProper, camera, physics, nav);
+    this.camYaw = ctx.camYaw;
+    this.camPitch = ctx.camPitch;
     this.yawAngle = ctx.yawAngle;
     this.pitchAngle = ctx.pitchAngle;
     this.bankAngle = ctx.bankAngle;

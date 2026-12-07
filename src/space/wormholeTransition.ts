@@ -17,6 +17,7 @@ export class WormholeTransitionOverlay {
 
   private readonly mat: THREE.ShaderMaterial;
   private active = false;
+  private warmedUp = false;
   private progress = 0; // 0 -> 1 over duration
   private duration = 1.45;
   private direction: 'to-space' | 'to-ocean' = 'to-space';
@@ -163,6 +164,38 @@ export class WormholeTransitionOverlay {
 
   public isActive(): boolean {
     return this.active;
+  }
+
+  /**
+   * Asynchronously pre-compile & cache the Morris-Thorne wormhole traversal shader offscreen
+   * so triggering the wormhole never stalls the main render loop.
+   */
+  public async warmUp(renderer: THREE.WebGLRenderer): Promise<void> {
+    if (this.warmedUp) return;
+    this.warmedUp = true;
+    const prevAlpha = this.mat.uniforms.uAlpha.value;
+    this.mat.uniforms.uAlpha.value = 1.0;
+    try {
+      if (typeof renderer.compileAsync === 'function') {
+        await renderer.compileAsync(this.scene, this.camera);
+      } else {
+        renderer.compile(this.scene, this.camera);
+      }
+      const prevTarget = renderer.getRenderTarget();
+      const prevAutoClear = renderer.autoClear;
+      const rt = new THREE.WebGLRenderTarget(4, 4, { depthBuffer: false, stencilBuffer: false });
+      try {
+        renderer.setRenderTarget(rt);
+        renderer.autoClear = true;
+        renderer.render(this.scene, this.camera);
+      } finally {
+        renderer.setRenderTarget(prevTarget);
+        renderer.autoClear = prevAutoClear;
+        rt.dispose();
+      }
+    } finally {
+      this.mat.uniforms.uAlpha.value = prevAlpha;
+    }
   }
 
   public start(

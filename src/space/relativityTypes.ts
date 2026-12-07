@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
-/** Speed of light in simulation coordinate units / second. */
-export const C_LIGHT = 120.0;
+/** Speed of light in simulation coordinate units / second (Outer Wilds interstellar scale). */
+export const C_LIGHT = 300.0;
 export const C_SQ = C_LIGHT * C_LIGHT;
 
 export interface StarBody {

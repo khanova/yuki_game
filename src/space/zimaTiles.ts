@@ -25,12 +25,12 @@ export class ZimaTilesGeodesicSolver {
   public readonly tiles: [ZimaTileGeodesicState, ZimaTileGeodesicState];
 
   constructor(kerr: KerrBlackHoleState, bbh: BinaryBlackHoleState) {
-    // 1. Tile #1: Exact equatorial prograde Kerr timelike geodesic (r = 152u)
-    const r1 = 152.0;
+    // 1. Tile #1: Exact equatorial prograde Kerr timelike geodesic (r = 620u ~ 23.8 M >> r_ISCO!)
+    const r1 = 620.0;
     const sqrtMk = Math.sqrt(kerr.massG);
     const omega1 = (sqrtMk * C_LIGHT) / (r1 * Math.sqrt(r1) + kerr.a * sqrtMk);
     const kerrBasis = kerr.basisMatrix.clone();
-    // Choose initial orbitalPhase so at t = 0 Tile #1 starts right behind Kerr (~(32, 14, -396))
+    // Choose initial orbitalPhase so at t = 0 Tile #1 starts right behind Kerr
     const desiredDir1 = new THREE.Vector3(32, 4, -151).normalize();
     const loc1 = desiredDir1.clone().applyMatrix3(kerrBasis);
     const initPhase1 = Math.atan2(loc1.x, loc1.z);
@@ -44,7 +44,7 @@ export class ZimaTilesGeodesicSolver {
       orbitalPhase: initPhase1,
       omega: omega1,
       precessionAngle: initPhase1,
-      halfSize: 48.0,
+      halfSize: 110.0,
       properTime: 0.0,
       lapseAlpha: Math.sqrt(Math.max(0.1, 1.0 - (2.0 * kerr.massG) / r1)),
       pos: new THREE.Vector3(),
@@ -54,8 +54,8 @@ export class ZimaTilesGeodesicSolver {
       up: new THREE.Vector3(),
     };
 
-    // 2. Tile #2: Close non-falling circumbinary 1PN geodesic (r = 90u, halfSize = 40u -> clears both BH mini-disks at all orientations!)
-    const r2 = 90.0;
+    // 2. Tile #2: Close non-falling circumbinary 1PN geodesic (r = 340u, halfSize = 95u -> clears both BH mini-disks!)
+    const r2 = 340.0;
     const desiredDir2 = new THREE.Vector3(111, -34, -94).normalize();
     // Tilt circumbinary orbit plane cleanly so desiredDir2 lies right inside the geodesic orbital plane
     const side2 = new THREE.Vector3().crossVectors(bbh.orbitNormal, desiredDir2).normalize();
@@ -77,7 +77,7 @@ export class ZimaTilesGeodesicSolver {
       orbitalPhase: initPhase2,
       omega: omega2,
       precessionAngle: initPhase2,
-      halfSize: 40.0,
+      halfSize: 95.0,
       properTime: 0.0,
       lapseAlpha: Math.sqrt(Math.max(0.1, 1.0 - (2.0 * bbh.totalMass) / r2)),
       pos: new THREE.Vector3(),

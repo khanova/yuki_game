@@ -5,9 +5,10 @@ import {
   C_LIGHT,
 } from './relativityPhysics';
 import { createRelativisticSpaceMaterial } from './relativisticSpaceShader';
+import { SpaceNavigationController, SpaceTargetId } from './spaceNavigation';
 
 export interface SpaceBeaconScreenPos {
-  id: 'kerr' | 'stars' | 'bbh' | 'wormhole';
+  id: SpaceTargetId;
   label: string;
   sublabel: string;
   x: number; // Normalized screen X in [0, 1]
@@ -15,6 +16,8 @@ export interface SpaceBeaconScreenPos {
   visible: boolean;
   distance: number;
   color: string;
+  locked: boolean;
+  isPrimary: boolean;
 }
 
 /**
@@ -74,6 +77,14 @@ export class SpaceLevelManager {
   private pingActive = false;
   private pingOrigin = new THREE.Vector3();
   private pingEmitCoordTime = 0;
+  private warmedUp = false;
+
+  // Optional lower-resolution Space ray-tracer render target + bilinear blit for Laptop / iGPU preset
+  // (keeps Yuki's 3D spacesuit & HUD at crisp native resolution while cutting ray-tracer pixels up to 4x!)
+  private scaledBgRt: THREE.WebGLRenderTarget | null = null;
+  private readonly blitScene = new THREE.Scene();
+  private readonly blitMat: THREE.ShaderMaterial;
+  private readonly tmpDrawSize = new THREE.Vector2();
 
   public readonly currentGwStrainMat = new THREE.Matrix3();
 
@@ -88,11 +99,39 @@ export class SpaceLevelManager {
   private readonly tmpCol = new THREE.Color();
 
   constructor() {
-    // 1. Full-screen ray-traced cosmos quad
+    // 1. Full-screen ray-traced cosmos quad + lightweight bilinear upscale blit quad for Laptop preset
     this.spaceMat = createRelativisticSpaceMaterial();
     const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.spaceMat);
     quad.frustumCulled = false;
     this.bgScene.add(quad);
+
+    this.blitMat = new THREE.ShaderMaterial({
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: true,
+      uniforms: {
+        tDiffuse: { value: null },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = vec4(position.xy, 0.9999, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tDiffuse;
+        varying vec2 vUv;
+        void main() {
+          gl_FragColor = texture2D(tDiffuse, vUv);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `,
+    });
+    const blitQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.blitMat);
+    blitQuad.frustumCulled = false;
+    this.blitScene.add(blitQuad);
 
     // 2. Relativistic 3D lighting rig for Yuki's spacesuit
     this.foregroundGroup.add(this.starKeyLight);
@@ -162,8 +201,100 @@ export class SpaceLevelManager {
     this.foregroundGroup.visible = active;
   }
 
+  /**
+   * Asynchronously pre-compile & warm up the full relativistic Space ray-tracer + Spacesuit PBR/Glass
+   * pipeline on a tiny 4x4 offscreen render target so exiting the Morris-Thorne wormhole renders Space
+   * on frame 1 with ZERO multi-second GLSL compilation stall!
+   */
+  public async warmUp(
+    renderer: THREE.WebGLRenderer,
+    scene: THREE.Scene,
+    camera: THREE.PerspectiveCamera,
+    spaceModelRoot: THREE.Object3D | null,
+    oceanOnlyObjects: THREE.Object3D[]
+  ): Promise<void> {
+    if (this.warmedUp) return;
+    this.warmedUp = true;
+
+    // 1. Background-thread compilation of the heavy Kerr + BBH + Wormhole + Zima Blue ray-tracer
+    if (typeof renderer.compileAsync === 'function') {
+      await renderer.compileAsync(this.bgScene, this.bgCamera);
+    } else {
+      renderer.compile(this.bgScene, this.bgCamera);
+    }
+
+    // 2. Force GPU driver binary cache via a tiny 4x4 HalfFloat offscreen draw matching EffectComposer
+    const prevTarget = renderer.getRenderTarget();
+    const prevAutoClear = renderer.autoClear;
+    const rt = new THREE.WebGLRenderTarget(4, 4, {
+      type: THREE.HalfFloatType,
+      depthBuffer: true,
+      stencilBuffer: false,
+    });
+    const prevOceanVis = oceanOnlyObjects.map((o) => o.visible);
+    const prevFgVis = this.foregroundGroup.visible;
+    const prevSuitVis = spaceModelRoot ? spaceModelRoot.visible : false;
+
+    try {
+      renderer.setRenderTarget(rt);
+      renderer.autoClear = true;
+      renderer.render(this.bgScene, this.bgCamera);
+
+      // Temporarily match Space Mode's exact light count & spacesuit visibility for offscreen pipeline warm-up
+      for (const obj of oceanOnlyObjects) obj.visible = false;
+      this.foregroundGroup.visible = true;
+      if (spaceModelRoot) spaceModelRoot.visible = true;
+      renderer.render(scene, camera);
+    } finally {
+      for (let i = 0; i < oceanOnlyObjects.length; i++) {
+        oceanOnlyObjects[i].visible = prevOceanVis[i];
+      }
+      this.foregroundGroup.visible = prevFgVis;
+      if (spaceModelRoot) spaceModelRoot.visible = prevSuitVis;
+      renderer.setRenderTarget(prevTarget);
+      renderer.autoClear = prevAutoClear;
+      rt.dispose();
+    }
+  }
+
   public setQualityScale(scale: number): void {
     this.spaceMat.uniforms.uQualityScale.value = scale;
+  }
+
+  /**
+   * Render the relativistic Space ray-tracer into a HalfFloat HDR target (at resolutionScale, e.g. 0.75x
+   * on Laptop preset) and blit with Three.js ACES Filmic tone mapping + sRGB encoding so Balanced & Laptop
+   * presets match Ultra's exact filmic highlight rolloff & dark-tone smoothness without UnrealBloomPass!
+   */
+  public renderBackground(renderer: THREE.WebGLRenderer, resolutionScale = 1.0): void {
+    renderer.getDrawingBufferSize(this.tmpDrawSize);
+    const scale = Math.max(0.3, Math.min(1.0, resolutionScale));
+    const tw = Math.max(160, Math.round(this.tmpDrawSize.x * scale));
+    const th = Math.max(90, Math.round(this.tmpDrawSize.y * scale));
+
+    if (!this.scaledBgRt) {
+      this.scaledBgRt = new THREE.WebGLRenderTarget(tw, th, {
+        type: THREE.HalfFloatType,
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        depthBuffer: false,
+        stencilBuffer: false,
+      });
+    } else if (this.scaledBgRt.width !== tw || this.scaledBgRt.height !== th) {
+      this.scaledBgRt.setSize(tw, th);
+    }
+
+    const prevTarget = renderer.getRenderTarget();
+    const prevAutoClear = renderer.autoClear;
+    renderer.setRenderTarget(this.scaledBgRt);
+    renderer.autoClear = true;
+    renderer.render(this.bgScene, this.bgCamera);
+
+    renderer.setRenderTarget(prevTarget);
+    renderer.autoClear = true;
+    this.blitMat.uniforms.tDiffuse.value = this.scaledBgRt.texture;
+    renderer.render(this.blitScene, this.bgCamera);
+    renderer.autoClear = prevAutoClear;
   }
 
   public triggerRadioSonarPing(origin: THREE.Vector3, emitCoordTime: number): void {
@@ -289,7 +420,7 @@ export class SpaceLevelManager {
     let bestStar = physics.stars[0];
     let bestScore = -1;
     for (const st of physics.stars) {
-      const sc = st.tempK / Math.max(30, st.pos.distanceTo(yukiPos));
+      const sc = st.tempK / Math.max(140, st.pos.distanceTo(yukiPos));
       if (sc > bestScore) {
         bestScore = sc;
         bestStar = st;
@@ -368,64 +499,29 @@ export class SpaceLevelManager {
   }
 
   /**
-   * Compute relativistically-aberrated 2D HUD beacon positions for all 4 major Space Level
-   * landmarks so labels track their EXACT Lorentz-aberrated screen locations even at 0.995c!
+   * Compute relativistically-aberrated 2D HUD beacon positions for all lockable Space Level
+   * celestial bodies (4 primary systems always visible, plus individual stars & Zima Blue monoliths
+   * when within proximity or centered in the reticle — just like Outer Wilds!).
    */
   public computeAberratedBeacons(
     camera: THREE.PerspectiveCamera,
     physics: RelativisticPhysicsEngine,
-    metrics: ObserverRelativityMetrics
+    metrics: ObserverRelativityMetrics,
+    nav: SpaceNavigationController
   ): SpaceBeaconScreenPos[] {
     this.tmpVel.copy(metrics.betaVec).multiplyScalar(C_LIGHT);
-    const items: Array<{
-      id: SpaceBeaconScreenPos['id'];
-      label: string;
-      sublabel: string;
-      pos: THREE.Vector3;
-      color: string;
-    }> = [
-      {
-        id: 'kerr',
-        label: 'Kerr Black Hole',
-        sublabel: `a* = ${physics.kerr.spinDimless.toFixed(2)}`,
-        pos: physics.kerr.center,
-        color: '#ffcf7d',
-      },
-      {
-        id: 'stars',
-        label: '3-Body Star System',
-        sublabel: '1PN EIH Stable',
-        pos: physics.starsBarycenter,
-        color: '#9ee8ff',
-      },
-      {
-        id: 'bbh',
-        label: 'Merging Black Holes',
-        sublabel: physics.bbh.phase.toUpperCase(),
-        pos: physics.bbh.center,
-        color: '#c29eff',
-      },
-      {
-        id: 'wormhole',
-        label: 'Morris-Thorne Wormhole',
-        sublabel: 'Return to Ocean',
-        pos: physics.wormhole.center,
-        color: '#6df7d8',
-      },
-    ];
-
+    const targets = nav.getTargets(physics);
     const out: SpaceBeaconScreenPos[] = [];
 
-    for (const item of items) {
+    for (const item of targets) {
       const dopp = physics.computeExactDopplerFactor(
         camera.position,
         this.tmpVel,
         metrics.lapseAlpha,
         item.pos,
-        this.zeroVec,
+        item.vel,
         1.0
       );
-      // Place projected marker along the EXACT aberrated apparent direction!
       this.tmpProjPt.copy(camera.position).addScaledVector(dopp.aberratedDir, 100.0);
       this.tmpProjPt.project(camera);
 
@@ -433,6 +529,24 @@ export class SpaceLevelManager {
       const sx = (this.tmpProjPt.x + 1.0) * 0.5;
       const sy = (1.0 - this.tmpProjPt.y) * 0.5;
       const onScreen = inFront && sx > 0.04 && sx < 0.96 && sy > 0.06 && sy < 0.90;
+      const locked = nav.lockedTargetId === item.id;
+
+      // Secondary targets (individual stars & Zima tiles) appear when nearby OR aimed near center!
+      const centerDist = Math.hypot(sx - 0.5, sy - 0.5);
+      const showSecondary =
+        !item.isPrimary &&
+        !locked &&
+        onScreen &&
+        ((item.id.startsWith('star-') && (dopp.dist < 2600 || centerDist < 0.16)) ||
+          (item.id.startsWith('zima-') && (dopp.dist < 1400 || centerDist < 0.14)));
+
+      const minVisDist = item.id === 'wormhole' ? 22 : item.isPrimary ? 95 : 40;
+      // Hide pill badge when already locked (the dedicated Outer Wilds lock-on reticle takes over cleanly!)
+      const visible =
+        onScreen &&
+        !locked &&
+        dopp.dist > minVisDist &&
+        (item.isPrimary || showSecondary);
 
       out.push({
         id: item.id,
@@ -440,9 +554,11 @@ export class SpaceLevelManager {
         sublabel: item.sublabel,
         x: sx,
         y: sy,
-        visible: onScreen && dopp.dist > 28,
+        visible,
         distance: dopp.dist,
         color: item.color,
+        locked,
+        isPrimary: item.isPrimary,
       });
     }
     return out;

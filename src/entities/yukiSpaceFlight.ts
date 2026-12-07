@@ -4,6 +4,7 @@ import {
   ObserverRelativityMetrics,
   C_LIGHT,
 } from '../space/relativityPhysics';
+import { SpaceNavigationController, AutopilotPhase } from '../space/spaceNavigation';
 
 export interface YukiSpaceFlightContext {
   group: THREE.Group;
@@ -43,6 +44,8 @@ const tmpRightH = new THREE.Vector3();
 const tmpDesiredTarget = new THREE.Vector3();
 const tmpDesiredPos = new THREE.Vector3();
 const tmpOffset = new THREE.Vector3();
+const tmpPrevPos = new THREE.Vector3();
+const tmpDeltaPos = new THREE.Vector3();
 
 /**
  * Exact Special + General Relativistic 4-Velocity Flight Controller for Yuki in Space!
@@ -52,12 +55,20 @@ const tmpOffset = new THREE.Vector3();
  * Yuki's proper time dtau and universal coordinate time dt_coord = dtau * (gamma / alpha),
  * applies genuine GR gravity & Kerr Lense-Thirring frame-dragging, and animates Spacesuit Yuki!
  */
+export interface YukiSpaceFlightResult {
+  metrics: ObserverRelativityMetrics;
+  dtCoord: number;
+  autopilotDisengagedByInput: boolean;
+  autopilotArrivedLabel: string | null;
+}
+
 export function stepYukiSpaceFlight(
   ctx: YukiSpaceFlightContext,
   dtProper: number,
   camera: THREE.PerspectiveCamera,
-  physics: RelativisticPhysicsEngine
-): { metrics: ObserverRelativityMetrics; dtCoord: number } {
+  physics: RelativisticPhysicsEngine,
+  nav?: SpaceNavigationController
+): YukiSpaceFlightResult {
   // Current 3-velocity v = c * u / gamma
   let gamma = Math.sqrt(1.0 + ctx.fourVelSpatial.lengthSq());
   ctx.velocity.copy(ctx.fourVelSpatial).multiplyScalar(C_LIGHT / gamma);
@@ -85,6 +96,19 @@ export function stepYukiSpaceFlight(
     wantBrake = ctx.keys.has('KeyX') || ctx.keys.has('KeyB');
   }
 
+  // Outer Wilds–style Celestial Camera Lock-On: smoothly track the locked body's exact aberrated direction!
+  if (nav && nav.lockedTargetId && !ctx.inChatMode) {
+    const lockedAngles = nav.computeLockedCameraAngles(camera.position, ctx.velocity, field.lapseAlpha, physics);
+    if (lockedAngles) {
+      let dYaw = lockedAngles.yaw - ctx.camYaw;
+      while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+      while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+      const slew = 1.0 - Math.exp(-(nav.autopilotActive ? 11.5 : 10.5) * dtProper);
+      ctx.camYaw += dYaw * slew;
+      ctx.camPitch = THREE.MathUtils.lerp(ctx.camPitch, lockedAngles.pitch, slew);
+    }
+  }
+
   tmpCamFwd
     .set(
       -Math.sin(ctx.camYaw) * Math.cos(ctx.camPitch),
@@ -103,16 +127,52 @@ export function stepYukiSpaceFlight(
   const hasInput = tmpWishDir.lengthSq() > 0.0001;
   if (hasInput) tmpWishDir.normalize();
 
+  // Manual thrust/brake immediately overrides Autopilot for crisp Outer Wilds flight feel!
+  let autopilotDisengagedByInput = false;
+  let autopilotArrivedLabel: string | null = null;
+  let autopilotActiveNow = false;
+  let autopilotPhase: AutopilotPhase = 'off';
+  let autopilotSteerDir: THREE.Vector3 | null = null;
+
+  if (nav && nav.autopilotActive && !ctx.inChatMode) {
+    if (hasInput || wantBrake) {
+      nav.disengageAutopilot();
+      autopilotDisengagedByInput = true;
+    } else {
+      const ap = nav.stepAutopilot(
+        dtProper,
+        ctx.position,
+        ctx.velocity,
+        ctx.fourVelSpatial,
+        field.lapseAlpha,
+        field.gravAccel,
+        physics
+      );
+      if (ap.arrived) {
+        autopilotArrivedLabel = ap.arrivedLabel;
+      } else if (ap.active) {
+        autopilotActiveNow = true;
+        autopilotPhase = ap.phase;
+        autopilotSteerDir = ap.steerDir;
+        ctx.spaceThrustLevel = THREE.MathUtils.lerp(
+          ctx.spaceThrustLevel,
+          ap.thrustVisual,
+          1.0 - Math.exp(-7.5 * dtProper)
+        );
+      }
+    }
+  }
+
   // Max |u| = 10.0 => beta_max = 10 / sqrt(101) = 0.99504c (gamma = 10.05!)
   const maxU = 10.0;
   const uMag = ctx.fourVelSpatial.length();
 
-  if (!ctx.inChatMode) {
+  if (!ctx.inChatMode && !autopilotActiveNow) {
     if (wantBrake) {
       ctx.fourVelSpatial.multiplyScalar(Math.exp(-4.8 * dtProper));
       ctx.spaceThrustLevel = THREE.MathUtils.lerp(ctx.spaceThrustLevel, 0.85, 1.0 - Math.exp(-8.0 * dtProper));
     } else if (hasInput) {
-      const properAccel = photonBoost ? 1.15 + uMag * 0.72 : 0.72;
+      const properAccel = photonBoost ? 1.25 + uMag * 0.78 : 0.52;
       ctx.fourVelSpatial.addScaledVector(tmpWishDir, properAccel * dtProper);
       const softCap = photonBoost ? maxU : Math.max(0.46, uMag);
       if (ctx.fourVelSpatial.length() > softCap) {
@@ -154,7 +214,7 @@ export function stepYukiSpaceFlight(
   ctx.velocity.copy(ctx.fourVelSpatial).multiplyScalar(C_LIGHT / gamma);
   const beta = ctx.fourVelSpatial.length() / gamma;
   ctx.currentSpeed = ctx.velocity.length();
-  ctx.isDashing = photonBoost && hasInput;
+  ctx.isDashing = (photonBoost && hasInput) || (autopilotActiveNow && autopilotPhase === 'accelerating' && beta > 0.45);
 
   const rawRate = gamma / Math.max(0.05, field.lapseAlpha);
   const dtCoord = dtProper * Math.min(rawRate, 36.0);
@@ -162,15 +222,16 @@ export function stepYukiSpaceFlight(
   physics.properTime += dtProper;
   physics.stepCosmos(dtCoord);
 
+  tmpPrevPos.copy(ctx.position);
   ctx.position.addScaledVector(ctx.velocity, dtCoord);
 
-  // Keep Yuki clear of the 3 stars' glowing photospheres (gentle radiative bounce!)
+  // Keep Yuki clear of the 3 giant stars' glowing photospheres (gentle radiative bounce!)
   for (const st of physics.stars) {
     const dx = ctx.position.x - st.pos.x;
     const dy = ctx.position.y - st.pos.y;
     const dz = ctx.position.z - st.pos.z;
     const dist = Math.hypot(dx, dy, dz);
-    const minR = st.radius + 2.4;
+    const minR = st.radius + 8.0;
     if (dist < minR && dist > 1e-4) {
       const push = minR / dist;
       ctx.position.set(st.pos.x + dx * push, st.pos.y + dy * push, st.pos.z + dz * push);
@@ -178,14 +239,19 @@ export function stepYukiSpaceFlight(
     }
   }
 
-  // Generous cosmic sector boundary (radius 2200u)
+  // Expansive Outer Wilds-scale cosmic sector boundary (radius 18,000u)
   const sectorDist = ctx.position.length();
-  if (sectorDist > 2200) {
-    ctx.position.multiplyScalar(2200 / sectorDist);
+  if (sectorDist > 18000) {
+    ctx.position.multiplyScalar(18000 / sectorDist);
   }
 
-  // Smooth zero-G spacesuit orientation aligning Yuki's nose with thrust/velocity!
-  const steerVec = hasInput ? tmpWishDir : ctx.velocity;
+  // Co-move smoothed camera rig with Yuki's relativistic frame so Yuki never lags behind at 0.995c!
+  tmpDeltaPos.copy(ctx.position).sub(tmpPrevPos);
+  ctx.camPosSmooth.add(tmpDeltaPos);
+  ctx.camTargetSmooth.add(tmpDeltaPos);
+
+  // Smooth zero-G spacesuit orientation aligning Yuki's nose with autopilot target, thrust, or velocity!
+  const steerVec = autopilotSteerDir ?? (hasInput ? tmpWishDir : ctx.velocity);
   if (!ctx.inChatMode && steerVec.lengthSq() > 0.04) {
     const targetYaw = Math.atan2(steerVec.x, steerVec.z);
     let dyaw = targetYaw - ctx.yawAngle;
@@ -219,14 +285,19 @@ export function stepYukiSpaceFlight(
 
   if (ctx.thrusterGlowMat) {
     ctx.thrusterGlowMat.emissiveIntensity = 1.4 + ctx.spaceThrustLevel * 2.2 + beta * 3.0;
-    ctx.thrusterGlowMat.emissive.setHSL(0.54 + beta * 0.16, 0.92, 0.62);
+    if (autopilotActiveNow && autopilotPhase === 'braking') {
+      // Warm amber retro-burn glow while autopilot retro-brakes!
+      ctx.thrusterGlowMat.emissive.setHSL(0.09, 0.96, 0.60);
+    } else {
+      ctx.thrusterGlowMat.emissive.setHSL(0.54 + beta * 0.16, 0.92, 0.62);
+    }
   }
 
   ctx.animateSkeleton(dtProper, physics.properTime);
   updateYukiSpaceCamera(ctx, dtProper, camera, beta);
 
   const metrics = physics.computeObserverMetrics(ctx.position, ctx.velocity);
-  return { metrics, dtCoord };
+  return { metrics, dtCoord, autopilotDisengagedByInput, autopilotArrivedLabel };
 }
 
 function updateYukiSpaceCamera(

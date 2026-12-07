@@ -59,9 +59,12 @@ bool traceMorrisThorneWormhole(
   float lMax = uWhBound * 1.35;
   float minAbsL = abs(l0);
 
+  int maxWhSteps = max(22, int(46.0 * clamp(uQualityScale, 0.40, 1.0)));
+  float whStepMul = mix(1.65, 1.0, clamp((uQualityScale - 0.38) / 0.52, 0.0, 1.0));
   for (int i = 0; i < 46; i++) {
+    if (i >= maxWhSteps) break;
     float rCur = sqrt(b0sq + st.x * st.x);
-    float h = clamp(0.15 * rCur, 0.14, 2.4);
+    float h = clamp(0.15 * whStepMul * rCur, b0 * 0.024 * whStepMul, b0 * 0.45 * whStepMul);
     vec3 k1 = mtDeriv(st, B, b0sq);
     vec3 k2 = mtDeriv(st + 0.5 * h * k1, B, b0sq);
     vec3 k3 = mtDeriv(st + 0.5 * h * k2, B, b0sq);

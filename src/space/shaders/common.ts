@@ -87,8 +87,8 @@ uniform float uPingRadius;
 uniform float uPingStrength;
 
 const float PI = 3.14159265359;
-const float KERR_BOUND = 132.0;
-const float BBH_BOUND = 82.0;
+const float KERR_BOUND = 540.0;
+const float BBH_BOUND = 310.0;
 
 // ============================================================================
 // UTILITIES: NAN-SAFE MATH, NOISE, BLACKBODY SPECTRUM & RELATIVISTIC SHIFT
@@ -126,21 +126,24 @@ float evalDiskSlabWeight(float y0, float y1, float ds, float H) {
 }
 
 /**
- * C^infinity smooth Gaussian-weighted representative sample parameter t in [0, 1] along [y0, y1]:
- * smoothly equals 0.5 for grazing rays (dy -> 0, ZERO stair-step jump!) and transitions to the
- * exact y == 0 crossing point -y0 / dy for sharp midplane crossings.
+ * Exact C^infinity closed-form Gaussian first-moment centroid t* in [0, 1] along [y0, y1]:
+ *   u* = (exp(-u0^2) - exp(-u1^2)) / (sqrt(pi) * (erf(u1) - erf(u0))),  t* = (u* - u0) / (u1 - u0)
+ * Zero branch at y0 * y1 == 0 — smoothly equals exact midplane crossing -y0/dy for steep crossings
+ * and Taylor midpoint 0.5 - uMid*du/6 for dead edge-on grazing rays (eliminates all step banding!).
  */
 float evalDiskSlabSampleT(float y0, float y1, float H) {
-  float yMid = 0.5 * (y0 + y1);
-  float dy = y1 - y0;
-  float w0 = exp(-sq(y0 / H));
-  float w1 = exp(-sq(y1 / H));
-  float wMid = exp(-sq(yMid / H));
-  float tMid = (0.5 * wMid + w1) / max(w0 + wMid + w1, 1e-6);
-  float safeDy = (abs(dy) > 1e-5) ? dy : (dy >= 0.0 ? 1e-5 : -1e-5);
-  float tCross = clamp(-y0 / safeDy, 0.0, 1.0);
-  float crossW = (y0 * y1 <= 0.0) ? smoothstep(0.10 * H, 1.25 * H, abs(dy)) : 0.0;
-  return mix(tMid, tCross, crossW);
+  float u0 = y0 / H;
+  float u1 = y1 / H;
+  float du = u1 - u0;
+  if (abs(du) < 0.04) {
+    return clamp(0.5 - (0.5 * (u0 + u1) * du) / 6.0, 0.0, 1.0);
+  }
+  float erfDiff = approxErf(u1) - approxErf(u0);
+  if (abs(erfDiff) < 1e-6) {
+    return (abs(u0) < abs(u1)) ? 0.0 : 1.0;
+  }
+  float uStar = (exp(-u0 * u0) - exp(-u1 * u1)) / (1.77245385 * erfDiff);
+  return clamp((uStar - u0) / du, 0.0, 1.0);
 }
 
 vec3 safeNormalize(vec3 v, vec3 fallback) {
@@ -175,12 +178,14 @@ float noise3(vec3 p) {
 float fbm3(vec3 p) {
   float v = 0.0;
   float a = 0.5;
+  int octs = (uQualityScale < 0.48) ? 2 : (uQualityScale < 0.68 ? 3 : 4);
   for (int k = 0; k < 4; k++) {
+    if (k >= octs) break;
     v += a * noise3(p);
     p = p * 2.03 + vec3(13.7, 29.1, 7.3);
     a *= 0.5;
   }
-  return v;
+  return (octs == 2) ? (v * 1.25) : (octs == 3 ? (v * 1.07) : v);
 }
 
 /**

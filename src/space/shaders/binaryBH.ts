@@ -11,25 +11,25 @@ vec3 bbhNullAccel(vec3 p, vec3 v) {
   vec3 acc = vec3(0.0);
   if (uBbhMerged < 0.5) {
     vec3 r1 = p - uBbhPos1;
-    float d1Sq = max(dot(r1, r1), 4.0);
+    float d1Sq = max(dot(r1, r1), 36.0);
     float d1 = sqrt(d1Sq);
     vec3 L1 = cross(r1, v);
     acc -= (3.0 * uBbhM1 * dot(L1, L1) / (d1Sq * d1Sq * d1)) * r1;
 
     vec3 r2 = p - uBbhPos2;
-    float d2Sq = max(dot(r2, r2), 4.0);
+    float d2Sq = max(dot(r2, r2), 36.0);
     float d2 = sqrt(d2Sq);
     vec3 L2 = cross(r2, v);
     acc -= (3.0 * uBbhM2 * dot(L2, L2) / (d2Sq * d2Sq * d2)) * r2;
   } else {
     vec3 r = p - uBbhCenter;
-    float dSq = max(dot(r, r), 9.0);
+    float dSq = max(dot(r, r), 64.0);
     float d = sqrt(dSq);
     float Mf = (uBbhM1 + uBbhM2) * 0.952;
     vec3 L = cross(r, v);
     vec3 rLoc = uBbhBasis * r;
     float phiA = safeAtan(rLoc.x, rLoc.z);
-    float qnmMod = 1.0 + uBbhQnmDeform * 0.45 * cos(2.0 * phiA - uBbhPhase * 2.0) * exp(-d / 32.0);
+    float qnmMod = 1.0 + uBbhQnmDeform * 0.45 * cos(2.0 * phiA - uBbhPhase * 2.0) * exp(-d / 115.0);
     acc -= (3.0 * Mf * qnmMod * dot(L, L) / (dSq * dSq * d)) * r;
   }
   return acc;
@@ -40,21 +40,23 @@ vec4 evalBbhCircumbinaryEmission(vec3 hitWorld, vec3 rayDir, float dopplerObsOve
   float r = length(loc.xz);
   float Mtot = uBbhM1 + uBbhM2;
   float curSep = length(uBbhPos2 - uBbhPos1);
-  float innerR = mix(max(18.0, curSep * 0.68), 9.5, uBbhMerged);
-  float outerR = 76.0;
+  float innerR = mix(max(65.0, curSep * 0.68), 34.0, uBbhMerged);
+  float outerR = 285.0;
 
   // Seam-free rotated circumbinary spiral arms (clean dark cavity + silky multi-scale plasma fade!)
-  float rotAng = -uBbhPhase * 1.0 + 3.4 * log(max(r, 6.0) / 12.0);
+  float rotAng = -uBbhPhase * 1.0 + 3.4 * log(max(r, 22.0) / 44.0);
   float ca = cos(rotAng);
   float sa = sin(rotAng);
   vec2 sXZ = vec2(loc.x * ca - loc.z * sa, loc.x * sa + loc.z * ca);
-  float turb1 = fbm3(vec3(sXZ * 0.11, uCoordTime * 0.25));
-  float turb2 = fbm3(vec3(sXZ * 0.27 + vec2(3.7, -5.1), r * 0.20 - uCoordTime * 0.14));
+  float turb1 = fbm3(vec3(sXZ * 0.030, uCoordTime * 0.25));
+  float turb2 = (uQualityScale < 0.50)
+    ? (0.35 + 0.5 * turb1)
+    : fbm3(vec3(sXZ * 0.075 + vec2(3.7, -5.1), r * 0.055 - uCoordTime * 0.14));
   float turb = 0.65 * turb1 + 0.35 * turb2;
   float spiral = smoothstep(0.28, 0.84, 0.5 + 0.5 * sin(safeAtan(sXZ.y, sXZ.x) * 2.0 + turb1 * 1.6));
-  float rings = 0.72 + 0.28 * sin(r * 0.85 + turb1 * 4.2);
+  float rings = 0.72 + 0.28 * sin(r * 0.23 + turb1 * 4.2);
   float outerFade = 1.0 - smoothstep(outerR * 0.44, outerR, r);
-  float cbMask = smoothstep(innerR, innerR + 10.0, r) * (outerFade * outerFade);
+  float cbMask = smoothstep(innerR, innerR + 36.0, r) * (outerFade * outerFade);
 
   // Crisp luminous mini-disk rings hugging each smaller orbiting BH + slender tidal shock filament bridge
   float bridge = 0.0;
@@ -68,11 +70,11 @@ vec4 evalBbhCircumbinaryEmission(vec3 hitWorld, vec3 rayDir, float dopplerObsOve
     float segLen2 = max(dot(seg, seg), 1.0);
     float tSeg = clamp(dot(hitWorld - uBbhPos1, seg) / segLen2, 0.0, 1.0);
     float dSeg = length(hitWorld - (uBbhPos1 + seg * tSeg));
-    float bridgeCore = exp(-dSeg * dSeg / 6.0) * smoothstep(0.14, 0.32, tSeg) * smoothstep(0.86, 0.68, tSeg);
+    float bridgeCore = exp(-dSeg * dSeg / 75.0) * smoothstep(0.14, 0.32, tSeg) * smoothstep(0.86, 0.68, tSeg);
     bridge = (mini1 + mini2) * 0.50 * (0.55 + 0.45 * turb) + bridgeCore * 0.46;
     localVel = mix(uBbhVel1, uBbhVel2, step(d2, d1));
   } else {
-    float mergerRing = exp(-sq((r - (11.0 + abs(uBbhQnmDeform) * 32.0)) / 4.8)) * abs(uBbhQnmDeform) * 2.8;
+    float mergerRing = exp(-sq((r - (40.0 + abs(uBbhQnmDeform) * 115.0)) / 18.0)) * abs(uBbhQnmDeform) * 2.8;
     bridge = mergerRing;
   }
 
@@ -80,10 +82,10 @@ vec4 evalBbhCircumbinaryEmission(vec3 hitWorld, vec3 rayDir, float dopplerObsOve
   if (density < 1e-4) return vec4(0.0);
 
   vec3 tanLoc = safeNormalize(vec3(-loc.z, 0.0, loc.x), vec3(1.0, 0.0, 0.0));
-  float vCirc = min(uCLight * 0.48, sqrt(Mtot * uCLight * uCLight / max(r, 8.0)));
+  float vCirc = min(uCLight * 0.48, sqrt(Mtot * uCLight * uCLight / max(r, 28.0)));
   vec3 plasmaVel = (uBbhMerged < 0.5 && bridge > cbMask) ? localVel : (transpose(uBbhBasis) * tanLoc) * vCirc;
   float betaDot = dot(plasmaVel / uCLight, -rayDir);
-  float gPlasma = clamp((1.0 + betaDot) * sqrt(max(0.25, 1.0 - 2.0 * Mtot / max(r, 8.0))) * dopplerObsOverAlpha, 0.16, 3.0);
+  float gPlasma = clamp((1.0 + betaDot) * sqrt(max(0.25, 1.0 - 2.0 * Mtot / max(r, 28.0))) * dopplerObsOverAlpha, 0.16, 3.0);
 
   float tempK = mix(3600.0, 11000.0, clamp(bridge * 0.9 + spiral * 0.3, 0.0, 1.0));
   vec3 col = blackbodyLinearRGB(tempK * gPlasma) * pow(gPlasma, 2.15) * density * 0.86;
@@ -103,7 +105,8 @@ bool traceMergingBinaryBHs(
   vec3 p = ro;
   vec3 v = rd;
   float rExit = BBH_BOUND;
-  int maxSteps = int(104.0 * uQualityScale);
+  int maxSteps = max(48, int(104.0 * uQualityScale));
+  float stepMul = mix(1.42, 1.0, clamp((uQualityScale - 0.42) / 0.50, 0.0, 1.0));
 
   // Precompute Tile #2 retarded center so any parallel-transported corner dipping inside BBH_BOUND
   // intersects in exact 3D curved-geodesic depth order with the circumbinary disk & black holes!
@@ -162,11 +165,12 @@ bool traceMergingBinaryBHs(
       break;
     }
 
-    float h = clamp(0.14 * dMin, 0.20, 10.5);
-    // Adaptive equatorial refinement: fine near compact mini-disks and silky across outer circumbinary disk!
-    if (curRC < 80.0 && abs(prevLoc.y) < 5.0) {
-      h = min(h, (abs(prevLoc.y) < 3.0) ? 2.4 : 4.0);
-    }
+    float h = clamp(0.14 * stepMul * dMin, 0.70 * stepMul, 38.0 * stepMul);
+    // Smooth C^1 equatorial refinement (zero step jump at |y| == 11 or 18, Nyquist-tight inside disk!)
+    float diskZoneY = smoothstep(9.0, 26.0, abs(prevLoc.y));
+    float diskZoneR = smoothstep(275.0, 315.0, curRC);
+    float diskCap = mix(9.5, 38.0 * stepMul, max(diskZoneY, diskZoneR));
+    h = min(h, diskCap);
 
     vec3 prevP = p;
     lastP = p;
@@ -192,7 +196,7 @@ bool traceMergingBinaryBHs(
     if (!hitZ2) {
       float sdPrev = dot(prevP - retZ2, uZima2Normal);
       float sdCur = dot(p - retZ2, uZima2Normal);
-      if (sdPrev * sdCur <= 0.0 || min(abs(sdPrev), abs(sdCur)) < 24.0) {
+      if (sdPrev * sdCur <= 0.0 || min(abs(sdPrev), abs(sdCur)) < 85.0) {
         vec3 segVec = p - prevP;
         float segLen = length(segVec);
         if (segLen > 1e-4) {
@@ -201,7 +205,7 @@ bool traceMergingBinaryBHs(
           if (intersectZimaBlueTile(
             prevP, segVec / segLen,
             uZima2Pos, uZima2Vel, uZima2Normal, uZima2Right, uZima2Up, uZima2Half, uZima2Tau,
-            -0.05, segLen + 0.05, dopplerObsOverAlpha, true, false, tZ, cZ
+            -0.15, segLen + 0.15, dopplerObsOverAlpha, true, false, tZ, cZ
           )) {
             hitZ2 = true;
             accumLight += transmittance * cZ.rgb * cZ.a;
@@ -215,7 +219,7 @@ bool traceMergingBinaryBHs(
     vec3 curLoc = uBbhBasis * (p - uBbhCenter);
     // Exact step-invariant vertical Gaussian slab integration (silky smooth even DEAD EDGE-ON, zero jagged cliff!)
     float minAbsY = (prevLoc.y * curLoc.y <= 0.0) ? 0.0 : min(abs(prevLoc.y), abs(curLoc.y));
-    if (minAbsY < 4.0 && curRC < 84.0) {
+    if (minAbsY < 15.0 && curRC < 312.0) {
       // Clip segment cleanly if this step entered either event horizon so plasma behind horizon never bleeds!
       float segFrac = 1.0;
       if (uBbhMerged < 0.5) {
@@ -228,7 +232,7 @@ bool traceMergingBinaryBHs(
       vec3 endLoc = mix(prevLoc, curLoc, segFrac);
       float ds = length(endP - prevP);
       float dBhNear = (uBbhMerged < 0.5) ? min(d1Prev, d2Prev) : curRC;
-      float diskH = mix(0.32, 0.90, smoothstep(7.0, 38.0, dBhNear));
+      float diskH = mix(1.15, 3.3, smoothstep(26.0, 140.0, dBhNear));
       float slabW = evalDiskSlabWeight(prevLoc.y, endLoc.y, ds, diskH);
       if (slabW > 1e-5) {
         float tBest = evalDiskSlabSampleT(prevLoc.y, endLoc.y, diskH);

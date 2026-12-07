@@ -27,8 +27,7 @@ export class AudioManager {
 
   private started = false;
   private muted = false;
-  public musicVolume = 0.62;
-  public sfxVolume = 0.78;
+  public volume = 0.68;
 
   private currentFilterFreq = 2200;
   private currentUnderRatio = 1.0;
@@ -60,14 +59,14 @@ export class AudioManager {
       const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.ctx = new AC();
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = 1.0;
+      this.masterGain.gain.value = this.muted ? 0.0 : this.volume;
       this.masterGain.connect(this.ctx.destination);
 
-      // Music chain:
-      //  - Ocean lofi BGM -> musicFilter -> oceanBgmGain -> musicGain (master music slider!) -> master
-      //  - Relativistic Space Score -> spaceMusicGain -> musicGain -> master
+      // Unified Music chain (level-matched between Ocean BGM & Relativistic Space Score at ~-16 LUFS):
+      //  - Ocean lofi BGM -> musicFilter -> oceanBgmGain -> musicGain -> masterGain (single Volume slider)
+      //  - Relativistic Space Score -> spaceMusicGain -> musicGain -> masterGain
       this.musicGain = this.ctx.createGain();
-      this.musicGain.gain.value = this.musicVolume;
+      this.musicGain.gain.value = 0.88;
       this.musicGain.connect(this.masterGain);
 
       this.musicFilter = this.ctx.createBiquadFilter();
@@ -76,7 +75,7 @@ export class AudioManager {
       this.musicFilter.Q.value = 0.85;
 
       this.oceanBgmGain = this.ctx.createGain();
-      this.oceanBgmGain.gain.value = 1.0;
+      this.oceanBgmGain.gain.value = 0.86;
       this.musicFilter.connect(this.oceanBgmGain);
       this.oceanBgmGain.connect(this.musicGain);
 
@@ -84,9 +83,9 @@ export class AudioManager {
       this.spaceMusicGain.gain.value = 1.0;
       this.spaceMusicGain.connect(this.musicGain);
 
-      // SFX bus
+      // SFX bus (balanced relative to music and scaled by the same single Volume slider!)
       this.sfxGain = this.ctx.createGain();
-      this.sfxGain.gain.value = this.sfxVolume;
+      this.sfxGain.gain.value = 0.92;
       this.sfxGain.connect(this.masterGain);
 
       // Ambience crossfade buses
@@ -153,7 +152,7 @@ export class AudioManager {
   public setMuted(mute: boolean): void {
     this.muted = mute;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(mute ? 0 : 1, this.ctx.currentTime, 0.06);
+      this.masterGain.gain.setTargetAtTime(mute ? 0 : this.volume, this.ctx.currentTime, 0.06);
     }
   }
 
@@ -161,10 +160,10 @@ export class AudioManager {
     return this.muted;
   }
 
-  public setMusicVolume(vol: number): void {
-    this.musicVolume = vol;
-    if (this.musicGain && this.ctx) {
-      this.musicGain.gain.setTargetAtTime(vol, this.ctx.currentTime, 0.08);
+  public setVolume(vol: number): void {
+    this.volume = Math.max(0, Math.min(1, vol));
+    if (this.masterGain && this.ctx && !this.muted) {
+      this.masterGain.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.06);
     }
   }
 
@@ -178,7 +177,8 @@ export class AudioManager {
       this.uwAmbGain.gain.setTargetAtTime(0.0, now, 0.20);
       this.surfAmbGain.gain.setTargetAtTime(0.0, now, 0.20);
     } else {
-      this.oceanBgmGain.gain.setTargetAtTime(1.0, now, 0.32);
+      const targetOceanGain = 0.78 + this.currentUnderRatio * 0.10;
+      this.oceanBgmGain.gain.setTargetAtTime(targetOceanGain, now, 0.32);
     }
   }
 
@@ -283,19 +283,12 @@ export class AudioManager {
     src.start(0);
   }
 
-  public setSfxVolume(vol: number): void {
-    this.sfxVolume = vol;
-    if (this.sfxGain && this.ctx) {
-      this.sfxGain.gain.setTargetAtTime(vol, this.ctx.currentTime, 0.08);
-    }
-  }
-
   /**
    * Smoothly sweep lofi BGM warmth & ocean ambience as camera transitions
    * between sunlit surface waves and deep underwater coral reefs!
    */
   public updateEnvironment(cameraY: number, dt: number): void {
-    if (!this.started || this.inSpaceMode || !this.ctx || !this.musicFilter || !this.uwAmbGain || !this.surfAmbGain) return;
+    if (!this.started || this.inSpaceMode || !this.ctx || !this.musicFilter || !this.oceanBgmGain || !this.uwAmbGain || !this.surfAmbGain) return;
     const isUnder = cameraY < 0.08 ? 1.0 : 0.0;
     const depth = Math.max(0, -cameraY);
 
@@ -308,8 +301,10 @@ export class AudioManager {
 
     const now = this.ctx.currentTime;
     this.musicFilter.frequency.setTargetAtTime(this.currentFilterFreq, now, 0.05);
-    this.uwAmbGain.gain.setTargetAtTime(0.36 * this.currentUnderRatio, now, 0.08);
-    this.surfAmbGain.gain.setTargetAtTime(0.32 * (1.0 - this.currentUnderRatio), now, 0.08);
+    // Gentle +1 dB makeup gain underwater so Ocean BGM loudness stays aligned across surface, underwater & Space!
+    this.oceanBgmGain.gain.setTargetAtTime(0.78 + this.currentUnderRatio * 0.10, now, 0.08);
+    this.uwAmbGain.gain.setTargetAtTime(0.32 * this.currentUnderRatio, now, 0.08);
+    this.surfAmbGain.gain.setTargetAtTime(0.28 * (1.0 - this.currentUnderRatio), now, 0.08);
   }
 
   private playOneShot(key: string, volume = 1.0, rateMin = 0.94, rateMax = 1.06): void {

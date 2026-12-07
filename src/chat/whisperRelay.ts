@@ -9,8 +9,10 @@ import {
   splitInlineThoughts,
 } from './yukiChat';
 
+export type RelayTarget = 'npc' | 'yuki';
+
 export interface RelayEntry {
-  speaker: 'player_whisper' | 'yuki' | 'npc';
+  speaker: 'yuki_to_npc' | 'player_to_yuki' | 'yuki' | 'npc';
   speakerName: string;
   text: string;
   thoughts?: string;
@@ -18,13 +20,10 @@ export interface RelayEntry {
 }
 
 export interface RelayStreamHandlers {
-  onYukiStart: () => void;
-  onYukiThoughtDelta: (thoughts: string) => void;
-  onYukiDelta: (cleanText: string, mood: YukiMood) => void;
-  onYukiDone: (entry: RelayEntry) => void;
-  onNpcStart: () => void;
-  onNpcDelta: (cleanText: string, mood: YukiMood) => void;
-  onNpcDone: (entry: RelayEntry) => void;
+  onStart: (target: RelayTarget) => void;
+  onThoughtDelta: (target: RelayTarget, thoughts: string) => void;
+  onDelta: (target: RelayTarget, cleanText: string, mood: YukiMood) => void;
+  onDone: (target: RelayTarget, entry: RelayEntry) => void;
   onError: (errMsg: string) => void;
 }
 
@@ -33,37 +32,40 @@ export interface RelayCharacterTheme {
   panelClass: string;
   /** Header avatar emblem emoji. */
   avatarEmoji: string;
-  /** Message bubble speaker icon for this character. */
+  /** Message bubble & recipient pill icon for this character. */
   npcIcon: string;
   /** Header display title (e.g. `Yuki & Otto (Seehund)`, `Yuki & DGX Spark`). */
   panelTitle: string;
-  /** Speaker label when Yuki speaks to this character (e.g. `Yuki (to Otto)`). */
-  yukiSpeakerLabel: string;
+  /** Speaker label when Yuki speaks directly to this character (e.g. `Yuki (to Otto)`). */
+  yukiToNpcLabel: string;
   /** Speaker label on this character's bubbles (e.g. `Otto (Seehund)`, `DGX Spark`). */
   npcSpeakerLabel: string;
-  /** Short friendly name used in prompts & streaming button (e.g. `Otto`, `Spark`). */
+  /** Short friendly name used on recipient pill & prompts (e.g. `Otto`, `Spark`). */
   shortName: string;
-  /** Whisper input placeholder text. */
-  placeholder: string;
-  /** Waiting indicator text while character prepares a reply. */
+  /** Input placeholder when speaking as Yuki directly to this character. */
+  npcPlaceholder: string;
+  /** Input placeholder when toggled to chat directly with Yuki inside this dialog. */
+  yukiPlaceholder: string;
+  /** Waiting indicator text while this character thinks/responds. */
   npcWaitingLabel: string;
-  /** Submit button label during Stage 2 streaming (e.g. `Otto...`, `Spark...`). */
+  /** Submit button label while this character is streaming (e.g. `Otto...`, `Spark...`). */
   npcStreamingBtnLabel: string;
+  /** Header title for the thoughts box when this character thinks. */
+  npcThoughtsTitle: string;
 }
 
 export interface RelayCharacterConfig {
   id: string;
   memoryLabel: string;
   theme: RelayCharacterTheme;
-  openingGreeting: string;
+  openingGreeting: string | (() => string);
   openingYukiContextLine: string;
   openingNpcScenePrompt: string;
-  npcReplyToYukiPrefix: string;
   npcSubjectName: string;
   yukiRecentEvent?: string;
   npcRecentEvent?: string;
-  buildYukiSystemPrompt: (thinkingMode: ThinkingMode) => string;
-  npcSystemPrompt: string;
+  buildYukiSideChatSystemPrompt: (thinkingMode: ThinkingMode) => string;
+  buildNpcSystemPrompt: (thinkingMode: ThinkingMode) => string;
   fallbackNpcReply: string;
   temperature?: number;
   maxTokens?: number;
@@ -86,12 +88,16 @@ interface RawMessage {
 }
 
 /**
- * Shared two-stage whisper-relay conversation engine used consistently across ALL world characters
+ * Shared character-dialog engine used consistently across ALL world characters
  * (Otto der Seehund, DGX Spark, and any future characters we add!):
- *   1. Player whispers a cue to Yuki (strictly private — the other character NEVER hears it!).
- *   2. Stage 1: Yuki speaks directly to the character in 1st person matching the cue's language.
- *   3. Stage 2: The character hears ONLY Yuki's spoken line and replies directly to Yuki.
- *   4. Spoken dialogue syncs cleanly into Yuki's cross-character memory (`getMemoryRecord()`).
+ *
+ * - Default (`target = 'npc'`): Player types Yuki's line directly to Otto / DGX Spark
+ *   (`Yuki (to Otto)` -> `Otto (Seehund)`), skipping any redundant AI repetition step!
+ *   Otto / Spark hears Yuki speaking directly and replies directly to Yuki.
+ * - Side-chat toggle (`target = 'yuki'`): Player can switch right inside the same dialog
+ *   to chat directly with Yuki (`You (to Yuki)` -> `Yuki`, unheard by Otto/Spark!), and
+ *   Yuki already remembers everything she just discussed with the character.
+ * - Cross-chat memory: `getMemoryRecord()` syncs everything into Yuki's solo chat (`T`) too!
  */
 export class WhisperRelaySession {
   public readonly config: RelayCharacterConfig;
@@ -133,16 +139,39 @@ export class WhisperRelaySession {
 
   public ensureOpeningGreeting(): void {
     if (this.entries.length > 0) return;
+    const greeting =
+      typeof this.config.openingGreeting === 'function'
+        ? this.config.openingGreeting()
+        : this.config.openingGreeting;
     this.entries.push({
       speaker: 'npc',
       speakerName: this.config.theme.npcSpeakerLabel,
-      text: this.config.openingGreeting,
+      text: greeting,
       mood: 'happy',
     });
-    this.npcHistory.push({ role: 'assistant', content: this.config.openingGreeting });
+    this.npcHistory.push({ role: 'assistant', content: greeting });
     this.yukiHistory.push({
       role: 'user',
-      content: `${this.config.openingYukiContextLine}: "${this.config.openingGreeting}"`,
+      content: `${this.config.openingYukiContextLine}: "${greeting}"`,
+    });
+  }
+
+  /**
+   * Append a live NPC announcement mid-session (e.g. DGX Spark handing over synthesized
+   * ML-KEM-1024 lattice keys after Yuki returns from inspecting the sealed wormhole cave!).
+   */
+  public pushNpcAnnouncement(text: string): void {
+    this.ensureOpeningGreeting();
+    this.entries.push({
+      speaker: 'npc',
+      speakerName: this.config.theme.npcSpeakerLabel,
+      text,
+      mood: 'excited',
+    });
+    this.npcHistory.push({ role: 'assistant', content: text });
+    this.yukiHistory.push({
+      role: 'user',
+      content: `[${this.config.theme.shortName} excitedly tells you]: "${text}"`,
     });
   }
 
@@ -196,7 +225,7 @@ export class WhisperRelaySession {
         stream: true,
         temperature: this.config.temperature ?? 0.84,
         top_p: 0.92,
-        max_tokens: useNativeDeepThinking ? 1600 : (this.config.maxTokens ?? 832),
+        max_tokens: useNativeDeepThinking ? 1600 : (this.config.maxTokens ?? 896),
         chat_template_kwargs: {
           enable_thinking: useNativeDeepThinking,
         },
@@ -280,8 +309,14 @@ export class WhisperRelaySession {
     return { text: cleanText, thoughts: combinedThoughts, mood };
   }
 
-  public async sendWhisperToYuki(
-    whisperText: string,
+  /**
+   * Send either:
+   * - `target = 'npc'`: Yuki speaks `text` directly to Otto / DGX Spark (zero repetition!), and the character replies to Yuki.
+   * - `target = 'yuki'`: Player chats directly with Yuki inside the encounter (unheard by Otto / Spark!).
+   */
+  public async sendMessage(
+    target: RelayTarget,
+    text: string,
     thinkingMode: ThinkingMode,
     ctx: RelayTurnContext,
     handlers: RelayStreamHandlers
@@ -291,13 +326,95 @@ export class WhisperRelaySession {
 
     const controller = new AbortController();
     this.activeAbort = controller;
+    const useNativeDeep = thinkingMode === 'deep';
 
-    const whisperEntry: RelayEntry = {
-      speaker: 'player_whisper',
-      speakerName: 'You whispered to Yuki',
-      text: whisperText,
+    if (target === 'npc') {
+      // === YUKI SPEAKS DIRECTLY TO OTTO / DGX SPARK (NO REDUNDANT REPETITION STEP!) ===
+      const yukiLineEntry: RelayEntry = {
+        speaker: 'yuki_to_npc',
+        speakerName: this.config.theme.yukiToNpcLabel,
+        text,
+      };
+      this.entries.push(yukiLineEntry);
+
+      let npcScenePrefix = '';
+      if (this.npcContextDirty) {
+        npcScenePrefix = `${buildSpatialWorldContext(
+          ctx.npcPos,
+          ctx.npcForward,
+          ctx.npcWildlifeSummary,
+          this.config.npcRecentEvent,
+          ctx.npcOtherCharacters,
+          this.config.npcSubjectName
+        )}\n\n`;
+        this.npcContextDirty = false;
+      }
+
+      const npcInput = `${npcScenePrefix}[Yuki speaks to you]: "${text}"`;
+      const npcMessages: RawMessage[] = [
+        { role: 'system', content: this.config.buildNpcSystemPrompt(thinkingMode) },
+      ];
+      if (this.npcHistory.length > 0 && this.npcHistory[0].role === 'assistant') {
+        npcMessages.push({ role: 'user', content: this.config.openingNpcScenePrompt });
+      }
+      for (const m of this.npcHistory) {
+        this.appendAlternating(npcMessages, m.role, m.content);
+      }
+      this.appendAlternating(npcMessages, 'user', npcInput);
+
+      try {
+        handlers.onStart('npc');
+        const npcRes = await this.streamChatCompletion(
+          npcMessages,
+          useNativeDeep,
+          controller.signal,
+          this.config.fallbackNpcReply,
+          (th) => handlers.onThoughtDelta('npc', th),
+          (clean, mood) => handlers.onDelta('npc', clean, mood)
+        );
+
+        const npcEntry: RelayEntry = {
+          speaker: 'npc',
+          speakerName: this.config.theme.npcSpeakerLabel,
+          text: npcRes.text,
+          thoughts: npcRes.thoughts || undefined,
+          mood: npcRes.mood,
+        };
+        this.entries.push(npcEntry);
+        this.npcHistory.push({ role: 'user', content: npcInput });
+        this.npcHistory.push({ role: 'assistant', content: npcRes.text });
+        if (this.npcHistory.length > 20) {
+          this.npcHistory = this.npcHistory.slice(this.npcHistory.length - 20);
+        }
+
+        // Keep Yuki's own conversation memory synced with what she said & what Otto/Spark replied!
+        this.yukiHistory.push({
+          role: 'user',
+          content: `[You (Yuki) just said to ${this.config.theme.shortName}]: "${text}"\n[${this.config.theme.shortName} replied to you]: "${npcRes.text}"`,
+        });
+        if (this.yukiHistory.length > 24) {
+          this.yukiHistory = this.yukiHistory.slice(this.yukiHistory.length - 24);
+        }
+
+        this.activeAbort = null;
+        handlers.onDone('npc', npcEntry);
+      } catch (err) {
+        this.activeAbort = null;
+        if ((err as Error).name === 'AbortError') return;
+        handlers.onError(
+          `Could not reach local Gemma 4 server on :8042 (${(err as Error).message}). Make sure scripts/start_vllm.sh is running!`
+        );
+      }
+      return;
+    }
+
+    // === PLAYER CHATS DIRECTLY WITH YUKI RIGHT INSIDE THE ENCOUNTER (UNHEARD BY OTTO / SPARK!) ===
+    const playerToYukiEntry: RelayEntry = {
+      speaker: 'player_to_yuki',
+      speakerName: 'You (to Yuki)',
+      text,
     };
-    this.entries.push(whisperEntry);
+    this.entries.push(playerToYukiEntry);
 
     let yukiScenePrefix = '';
     if (this.yukiContextDirty) {
@@ -312,105 +429,42 @@ export class WhisperRelaySession {
       this.yukiContextDirty = false;
     }
 
-    const shortName = this.config.theme.shortName;
-    const yukiUserPrompt = `${yukiScenePrefix}[Intent cue for what YOU say directly to ${shortName} — speak in first person as Yuki, NEVER mention a friend/human, and match the language of this cue]: "${whisperText}"`;
-
+    const yukiInput = `${yukiScenePrefix}[The player chats privately with you (unheard by ${this.config.theme.shortName})]: "${text}"`;
     const yukiMessages: RawMessage[] = [
-      { role: 'system', content: this.config.buildYukiSystemPrompt(thinkingMode) },
+      { role: 'system', content: this.config.buildYukiSideChatSystemPrompt(thinkingMode) },
     ];
     for (const m of this.yukiHistory) {
       this.appendAlternating(yukiMessages, m.role, m.content);
     }
-    this.appendAlternating(yukiMessages, 'user', yukiUserPrompt);
-
-    const useDeepForYuki = thinkingMode === 'deep';
+    this.appendAlternating(yukiMessages, 'user', yukiInput);
 
     try {
-      // === STAGE 1: YUKI SPEAKS DIRECTLY TO THE CHARACTER IN HER OWN FIRST-PERSON WORDS ===
-      handlers.onYukiStart();
+      handlers.onStart('yuki');
       const yukiRes = await this.streamChatCompletion(
         yukiMessages,
-        useDeepForYuki,
+        useNativeDeep,
         controller.signal,
         '*wiggles flippers happily!*',
-        handlers.onYukiThoughtDelta,
-        handlers.onYukiDelta
+        (th) => handlers.onThoughtDelta('yuki', th),
+        (clean, mood) => handlers.onDelta('yuki', clean, mood)
       );
 
       const yukiEntry: RelayEntry = {
         speaker: 'yuki',
-        speakerName: this.config.theme.yukiSpeakerLabel,
+        speakerName: 'Yuki',
         text: yukiRes.text,
         thoughts: yukiRes.thoughts || undefined,
         mood: yukiRes.mood,
       };
       this.entries.push(yukiEntry);
-      this.yukiHistory.push({ role: 'user', content: yukiUserPrompt });
+      this.yukiHistory.push({ role: 'user', content: yukiInput });
       this.yukiHistory.push({ role: 'assistant', content: yukiRes.text });
-      if (this.yukiHistory.length > 20) {
-        this.yukiHistory = this.yukiHistory.slice(this.yukiHistory.length - 20);
+      if (this.yukiHistory.length > 24) {
+        this.yukiHistory = this.yukiHistory.slice(this.yukiHistory.length - 24);
       }
-      handlers.onYukiDone(yukiEntry);
-
-      if (controller.signal.aborted) return;
-
-      // === STAGE 2: CHARACTER HEARS ONLY WHAT YUKI ACTUALLY SAID & REPLIES DIRECTLY TO YUKI ===
-      handlers.onNpcStart();
-      let npcScenePrefix = '';
-      if (this.npcContextDirty) {
-        npcScenePrefix = `${buildSpatialWorldContext(
-          ctx.npcPos,
-          ctx.npcForward,
-          ctx.npcWildlifeSummary,
-          this.config.npcRecentEvent,
-          ctx.npcOtherCharacters,
-          this.config.npcSubjectName
-        )}\n\n`;
-        this.npcContextDirty = false;
-      }
-      const npcInput = `${npcScenePrefix}[Yuki speaks to you]: "${yukiRes.text}"`;
-
-      const npcMessages: RawMessage[] = [{ role: 'system', content: this.config.npcSystemPrompt }];
-      if (this.npcHistory.length > 0 && this.npcHistory[0].role === 'assistant') {
-        npcMessages.push({ role: 'user', content: this.config.openingNpcScenePrompt });
-      }
-      for (const m of this.npcHistory) {
-        this.appendAlternating(npcMessages, m.role, m.content);
-      }
-      this.appendAlternating(npcMessages, 'user', npcInput);
-
-      const npcRes = await this.streamChatCompletion(
-        npcMessages,
-        false, // Keep partner replies snappy right after Yuki finishes speaking
-        controller.signal,
-        this.config.fallbackNpcReply,
-        () => {
-          // Partner's internal thinking stays private during relay
-        },
-        handlers.onNpcDelta
-      );
-
-      const npcEntry: RelayEntry = {
-        speaker: 'npc',
-        speakerName: this.config.theme.npcSpeakerLabel,
-        text: npcRes.text,
-        mood: npcRes.mood,
-      };
-      this.entries.push(npcEntry);
-      this.npcHistory.push({ role: 'user', content: npcInput });
-      this.npcHistory.push({ role: 'assistant', content: npcRes.text });
-      if (this.npcHistory.length > 20) {
-        this.npcHistory = this.npcHistory.slice(this.npcHistory.length - 20);
-      }
-
-      // Feed the character's reply back into Yuki's ears so she remembers it on the next turn!
-      this.yukiHistory.push({
-        role: 'user',
-        content: `${this.config.npcReplyToYukiPrefix}: "${npcRes.text}"`,
-      });
 
       this.activeAbort = null;
-      handlers.onNpcDone(npcEntry);
+      handlers.onDone('yuki', yukiEntry);
     } catch (err) {
       this.activeAbort = null;
       if ((err as Error).name === 'AbortError') return;

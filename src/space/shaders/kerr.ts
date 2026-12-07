@@ -81,13 +81,15 @@ vec4 evalKerrDiskEmission(
   float tEmit = mix(2200.0, 7800.0, clamp(ntFlux * 2.1, 0.0, 1.0));
 
   // 100% SEAM-FREE differentially sheared Keplerian spiral turbulence using continuous 2D rotation!
-  float rotAng = -Omega * uCoordTime * 22.0 + 4.2 * log(max(1.0, r / uKerrRIsco));
+  float rotAng = -Omega * uCoordTime * 68.0 + 4.2 * log(max(1.0, r / uKerrRIsco));
   float ca = cos(rotAng);
   float sa = sin(rotAng);
   vec2 shearXZ = vec2(hitLoc.x * ca - hitLoc.z * sa, hitLoc.x * sa + hitLoc.z * ca);
-  float turb1 = fbm3(vec3(shearXZ * 0.13, r * 0.18));
-  float turb2 = fbm3(vec3(shearXZ * 0.28 + vec2(4.2, -3.1), r * 0.32));
-  float rings = 0.62 + 0.38 * sin(r * 1.45 + turb1 * 5.2);
+  float turb1 = fbm3(vec3(shearXZ * 0.033, r * 0.045));
+  float turb2 = (uQualityScale < 0.50)
+    ? (0.35 + 0.5 * turb1)
+    : fbm3(vec3(shearXZ * 0.072 + vec2(4.2, -3.1), r * 0.080));
+  float rings = 0.62 + 0.38 * sin(r * 0.36 + turb1 * 5.2);
   float density = innerFade * outerFade * rings * (0.42 + 0.85 * turb1) * (0.65 + 0.55 * turb2);
 
   vec3 bbCol = blackbodyLinearRGB(tEmit * gTotal);
@@ -140,7 +142,7 @@ bool traceSpinningKerrBH(
 
   // When camera itself is inside Kerr well, include exact local gravitational & frame-dragging shift!
   float kerrShift = dopplerObsOverAlpha;
-  if (camInside && length(uCamPos - uKerrCenter) < KERR_BOUND + 0.5) {
+  if (camInside && length(uCamPos - uKerrCenter) < KERR_BOUND + 2.0) {
     float r2 = r0 * r0;
     float cosTh = clamp(x.y / max(r0, 1e-4), -1.0, 1.0);
     float sin2Th = max(0.0, 1.0 - cosTh * cosTh);
@@ -154,7 +156,8 @@ bool traceSpinningKerrBH(
     dopplerObsOverAlpha = kerrShift;
   }
 
-  int maxSteps = int(90.0 * uQualityScale);
+  int maxSteps = max(44, int(90.0 * uQualityScale));
+  float stepMul = mix(1.42, 1.0, clamp((uQualityScale - 0.42) / 0.50, 0.0, 1.0));
   float rExit = max(KERR_BOUND, r0 + 0.05);
   bool hitHorizon = false;
   float minR = r0;
@@ -183,10 +186,12 @@ bool traceSpinningKerrBH(
       break;
     }
 
-    float h = clamp(0.115 * (rCur - 0.84 * rHor), 0.16, 11.0);
-    if (rCur < uKerrDiskOuter * 1.08 && abs(x.y) < 5.0) {
-      h = min(h, 3.6);
-    }
+    float h = clamp(0.115 * stepMul * (rCur - 0.84 * rHor), 0.55 * stepMul, 42.0 * stepMul);
+    // Smooth C^1 equatorial disk step refinement: fast in empty space, Nyquist-tight inside accretion disk!
+    float diskZoneY = smoothstep(10.0, 28.0, abs(x.y));
+    float diskZoneR = smoothstep(uKerrDiskOuter * 0.96, uKerrDiskOuter * 1.24, rCur);
+    float diskCap = mix(10.5, 42.0 * stepMul, max(diskZoneY, diskZoneR));
+    h = min(h, diskCap);
 
     vec3 prevX = x;
     lastX = x;
@@ -210,7 +215,7 @@ bool traceSpinningKerrBH(
     if (!hitZ1) {
       float sdPrev = dot(prevX - z1RetLoc, z1NormLoc);
       float sdCur = dot(x - z1RetLoc, z1NormLoc);
-      if (sdPrev * sdCur <= 0.0 || min(abs(sdPrev), abs(sdCur)) < 28.0) {
+      if (sdPrev * sdCur <= 0.0 || min(abs(sdPrev), abs(sdCur)) < 95.0) {
         vec3 prevW = uKerrCenter + invBasis * prevX;
         vec3 curW = uKerrCenter + invBasis * x;
         vec3 segW = curW - prevW;
@@ -221,7 +226,7 @@ bool traceSpinningKerrBH(
           if (intersectZimaBlueTile(
             prevW, segW / segLen,
             uZima1Pos, uZima1Vel, uZima1Normal, uZima1Right, uZima1Up, uZima1Half, uZima1Tau,
-            -0.05, segLen + 0.05, kerrShift, false, false, tZ, cZ
+            -0.15, segLen + 0.15, kerrShift, false, false, tZ, cZ
           )) {
             hitZ1 = true;
             accumLight += transmittance * cZ.rgb * cZ.a;
@@ -234,9 +239,9 @@ bool traceSpinningKerrBH(
 
     // Exact step-invariant vertical Gaussian slab integration (silky smooth even dead edge-on!)
     float minAbsY = (prevX.y * x.y <= 0.0) ? 0.0 : min(abs(prevX.y), abs(x.y));
-    if (minAbsY < 3.6 && rCur < uKerrDiskOuter * 1.12) {
+    if (minAbsY < 14.0 && rCur < uKerrDiskOuter * 1.25) {
       float ds = length(x - prevX);
-      float diskH = mix(0.28, 0.82, smoothstep(uKerrRIsco, uKerrDiskOuter, rCur));
+      float diskH = mix(1.1, 3.2, smoothstep(uKerrRIsco, uKerrDiskOuter, rCur));
       float slabW = evalDiskSlabWeight(prevX.y, x.y, ds, diskH);
       if (slabW > 1e-5) {
         float tBest = evalDiskSlabSampleT(prevX.y, x.y, diskH);

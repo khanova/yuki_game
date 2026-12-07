@@ -52,12 +52,13 @@ export function applyViewPreset(viewParam: string | null, deps: ViewPresetDeps):
   } else if (viewParam === 'kerr') {
     wormholeCave.grantLatticeKeys(true);
     applyLevelSwitch(true);
-    yuki.setSpaceMode(true, new THREE.Vector3(0, 22, -162), Math.PI);
-    aimCameraAt(physics.kerr.center);
+    const k = physics.kerr.center;
+    yuki.setSpaceMode(true, new THREE.Vector3(k.x, k.y + 85, k.z + 360), Math.PI);
+    aimCameraAt(k);
   } else if (viewParam === 'bbh') {
     wormholeCave.grantLatticeKeys(true);
     applyLevelSwitch(true);
-    // Fast-forward slightly into graceful inspiral (full Peters 1964 inspiral takes ~24.1 min!)
+    // Fast-forward slightly into graceful inspiral (full Peters 1964 inspiral takes ~22.2 min!)
     physics.stepCosmos(95.0);
     const b = physics.bbh.center;
     const tile2 = physics.zimaTiles[1];
@@ -65,20 +66,20 @@ export function applyViewPreset(viewParam: string | null, deps: ViewPresetDeps):
     const toTile = tile2.pos.clone().sub(b).normalize();
     const spawnPos = b
       .clone()
-      .addScaledVector(toTile, -108)
-      .addScaledVector(physics.bbh.orbitNormal, 36);
+      .addScaledVector(toTile, -395)
+      .addScaledVector(physics.bbh.orbitNormal, 130);
     const yaw = Math.atan2(b.x - spawnPos.x, b.z - spawnPos.z);
     yuki.setSpaceMode(true, spawnPos, yaw);
     aimCameraAt(b);
   } else if (viewParam === 'bbh-edge') {
-    // Dead edge-on orbital-plane view of the Merging Binary Black Holes (~195u away!)
+    // Dead edge-on orbital-plane view of the Merging Binary Black Holes (~720u away!)
     wormholeCave.grantLatticeKeys(true);
     applyLevelSwitch(true);
     const b = physics.bbh.center;
     const e = physics.bbh.basisMatrix.elements;
     // Local Z axis in world space lies strictly in the BBH orbital plane (loc.y === 0!)
     const inPlaneDir = new THREE.Vector3(e[2], e[5], e[8]).normalize();
-    const spawnPos = b.clone().addScaledVector(inPlaneDir, 195);
+    const spawnPos = b.clone().addScaledVector(inPlaneDir, 720);
     const yaw = Math.atan2(b.x - spawnPos.x, b.z - spawnPos.z);
     yuki.setSpaceMode(true, spawnPos, yaw);
     aimCameraAt(b);
@@ -86,29 +87,29 @@ export function applyViewPreset(viewParam: string | null, deps: ViewPresetDeps):
     wormholeCave.grantLatticeKeys(true);
     applyLevelSwitch(true);
     const s = physics.starsBarycenter;
-    yuki.setSpaceMode(true, new THREE.Vector3(s.x + 195, s.y + 88, s.z + 230), -Math.PI * 0.75);
+    yuki.setSpaceMode(true, new THREE.Vector3(s.x + 1850, s.y + 850, s.z + 2400), -Math.PI * 0.75);
     aimCameraAt(s);
   } else if (viewParam === 'relspeed') {
     wormholeCave.grantLatticeKeys(true);
     applyLevelSwitch(true);
-    yuki.setSpaceMode(true, new THREE.Vector3(-85, 30, 120), Math.PI * 0.95);
+    yuki.setSpaceMode(true, new THREE.Vector3(-420, 120, 480), Math.PI * 0.95);
     yuki.geodesicFreeFall = true;
     yuki.fourVelSpatial.set(-0.65, 0.08, -3.55); // beta = 0.963c, gamma = 3.74!
-    aimCameraAt(new THREE.Vector3(-125, 30, -200));
+    aimCameraAt(new THREE.Vector3(-850, 120, -1450));
   } else if (viewParam === 'seam-check') {
     // High-speed distant angle looking directly across KERR_BOUND toward the 3-Body Star System
     wormholeCave.grantLatticeKeys(true);
     applyLevelSwitch(true);
-    yuki.setSpaceMode(true, new THREE.Vector3(240, 28, -510), 0.55);
+    yuki.setSpaceMode(true, new THREE.Vector3(1200, 140, -2800), 0.55);
     yuki.geodesicFreeFall = true;
     yuki.fourVelSpatial.set(-2.9, 0.1, -1.9); // beta = 0.959c!
     aimCameraAt(physics.starsBarycenter);
   } else if (viewParam === 'timedilation') {
-    // Hovering steadily inside Kerr's Ergosphere (r ~ 12.1 -> GR 1/alpha ~ 3.5x gravitational time dilation & blueshift!)
+    // Hovering steadily inside Kerr's Ergosphere (r ~ 48.5 -> GR 1/alpha ~ 3.5x gravitational time dilation & blueshift!)
     wormholeCave.grantLatticeKeys(true);
     applyLevelSwitch(true);
     const k = physics.kerr.center;
-    yuki.setSpaceMode(true, new THREE.Vector3(k.x + 11.8, k.y + 0.6, k.z + 2.4), Math.PI);
+    yuki.setSpaceMode(true, new THREE.Vector3(k.x + 47.2, k.y + 2.4, k.z + 9.6), Math.PI);
     aimCameraAt(physics.starsBarycenter);
   }
 }

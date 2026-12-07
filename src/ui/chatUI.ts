@@ -1,5 +1,5 @@
 import { ChatTurn, YukiChatSession, YukiMood } from '../chat/yukiChat';
-import { RelayEntry, WhisperRelaySession } from '../chat/whisperRelay';
+import { RelayEntry, RelayTarget, WhisperRelaySession } from '../chat/whisperRelay';
 
 export type ChatUIMode = 'solo' | 'relay';
 
@@ -8,7 +8,7 @@ export interface ChatUICallbacks {
   onOpenRelay: (session: WhisperRelaySession) => void;
   onClose: (mode: ChatUIMode, relaySession: WhisperRelaySession | null) => void;
   onSendSoloMessage: (text: string) => void;
-  onSendRelayWhisper: (session: WhisperRelaySession, whisperText: string) => void;
+  onSendRelayMessage: (session: WhisperRelaySession, target: RelayTarget, text: string) => void;
   onResetMemory: (mode: ChatUIMode, relaySession: WhisperRelaySession | null) => void;
 }
 
@@ -28,6 +28,10 @@ export class YukiChatUI {
   private speechBox!: HTMLElement;
   private speakerText!: HTMLElement;
   private relayFeed!: HTMLElement;
+  private inputForm!: HTMLFormElement;
+  private targetToggleEl!: HTMLElement;
+  private targetNpcBtn!: HTMLButtonElement;
+  private targetYukiBtn!: HTMLButtonElement;
   private inputEl!: HTMLInputElement;
   private sendBtn!: HTMLButtonElement;
 
@@ -37,9 +41,10 @@ export class YukiChatUI {
   private showHistory = false;
   private thoughtsCollapsed = false;
 
-  // Active character whisper-relay session & live streaming draft (works identically for Otto, Spark, & future characters!)
+  // Active multi-character conversation session & current addressee ('npc' by default, or 'yuki' for side-chat!)
   private activeRelay: WhisperRelaySession | null = null;
   private activeRelayThemeClass: string | null = null;
+  private activeTarget: RelayTarget = 'npc';
   private liveDraft: { speaker: 'yuki' | 'npc'; speakerName: string; text: string } | null = null;
 
   private session: YukiChatSession;
@@ -70,7 +75,7 @@ export class YukiChatUI {
           </div>
 
           <div class="chat-header-actions">
-            <button class="chat-mini-btn" id="chat-think-toggle" title="Cycle thoughts: Off (fastest) -> Seal (short cute thoughts) -> Deep (native Gemma 4 reasoning)">
+            <button class="chat-mini-btn" id="chat-think-toggle" title="Cycle thoughts: Off (fastest) -> Quick (short character thoughts) -> Deep (native Gemma 4 reasoning)">
               💭 Thoughts: Off
             </button>
             <button class="chat-mini-btn" id="chat-history-toggle" title="Show previous messages">
@@ -104,6 +109,10 @@ export class YukiChatUI {
         <div class="encounter-feed hidden" id="encounter-feed"></div>
 
         <form class="chat-input-form" id="chat-input-form">
+          <div class="relay-target-toggle hidden" id="relay-target-toggle" role="group" aria-label="Choose who to talk to">
+            <button type="button" class="target-pill active" id="target-npc-btn" title="Talk directly to this character (Tab to switch)">⚓ Otto</button>
+            <button type="button" class="target-pill" id="target-yuki-btn" title="Chat privately with Yuki (Tab to switch)">🦭 Yuki</button>
+          </div>
           <input
             type="text"
             class="chat-input"
@@ -131,10 +140,23 @@ export class YukiChatUI {
     this.speechBox = this.container.querySelector('#chat-speech-box')!;
     this.speakerText = this.container.querySelector('#chat-speech-text')!;
     this.relayFeed = this.container.querySelector('#encounter-feed')!;
+    this.inputForm = this.container.querySelector('#chat-input-form') as HTMLFormElement;
+    this.targetToggleEl = this.container.querySelector('#relay-target-toggle')!;
+    this.targetNpcBtn = this.container.querySelector('#target-npc-btn')!;
+    this.targetYukiBtn = this.container.querySelector('#target-yuki-btn')!;
     this.inputEl = this.container.querySelector('#chat-input')!;
     this.sendBtn = this.container.querySelector('#chat-send-btn')!;
 
     this.container.querySelector('#chat-close-btn')!.addEventListener('click', () => this.close());
+
+    this.targetNpcBtn.addEventListener('click', () => {
+      this.setRelayTarget('npc');
+      this.inputEl.focus();
+    });
+    this.targetYukiBtn.addEventListener('click', () => {
+      this.setRelayTarget('yuki');
+      this.inputEl.focus();
+    });
 
     this.thinkToggleBtn.addEventListener('click', () => {
       const order = ['off', 'seal', 'deep'] as const;
@@ -142,7 +164,7 @@ export class YukiChatUI {
       this.session.thinkingMode = next;
       this.thinkToggleBtn.classList.toggle('active', next !== 'off');
       this.thinkToggleBtn.textContent =
-        next === 'seal' ? '💭 Thoughts: Seal' : next === 'deep' ? '🧠 Thoughts: Deep' : '💭 Thoughts: Off';
+        next === 'seal' ? '💭 Thoughts: Quick' : next === 'deep' ? '🧠 Thoughts: Deep' : '💭 Thoughts: Off';
     });
 
     this.historyToggleBtn.addEventListener('click', () => {
@@ -163,6 +185,7 @@ export class YukiChatUI {
         this.activeRelay.clearMemory();
         this.liveDraft = null;
         this.setStreaming(false);
+        this.setRelayTarget('npc');
         this.renderRelayFeed(true);
         this.callbacks.onResetMemory('relay', this.activeRelay);
       } else {
@@ -182,26 +205,28 @@ export class YukiChatUI {
       chev.textContent = this.thoughtsCollapsed ? '▸' : '▾';
     });
 
-    const form = this.container.querySelector('#chat-input-form') as HTMLFormElement;
-    form.addEventListener('submit', (e) => {
+    this.inputForm.addEventListener('submit', (e) => {
       e.preventDefault();
       if (this.isStreaming) return;
       const txt = this.inputEl.value.trim();
       if (!txt) return;
       this.inputEl.value = '';
       if (this.mode === 'relay' && this.activeRelay) {
-        this.callbacks.onSendRelayWhisper(this.activeRelay, txt);
+        this.callbacks.onSendRelayMessage(this.activeRelay, this.activeTarget, txt);
       } else {
         this.callbacks.onSendSoloMessage(txt);
       }
     });
 
-    // Escape closes chat smoothly even while typing in the input box!
+    // Escape closes chat; Tab quickly switches addressee between Otto/Spark and Yuki inside character dialogs!
     this.inputEl.addEventListener('keydown', (e) => {
       if (e.code === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
         this.close();
+      } else if (e.code === 'Tab' && this.mode === 'relay' && !this.isStreaming) {
+        e.preventDefault();
+        this.setRelayTarget(this.activeTarget === 'npc' ? 'yuki' : 'npc');
       }
     });
   }
@@ -210,8 +235,29 @@ export class YukiChatUI {
     return this.isOpen;
   }
 
+  public refreshRelayFeed(): void {
+    if (this.mode === 'relay' && this.activeRelay) {
+      this.renderRelayFeed(true);
+    }
+  }
+
   public getMode(): ChatUIMode {
     return this.mode;
+  }
+
+  public getRelayTarget(): RelayTarget {
+    return this.activeTarget;
+  }
+
+  public setRelayTarget(target: RelayTarget): void {
+    this.activeTarget = target;
+    if (this.mode !== 'relay' || !this.activeRelay) return;
+    const theme = this.activeRelay.theme;
+    const isYuki = target === 'yuki';
+    this.targetNpcBtn.classList.toggle('active', !isYuki);
+    this.targetYukiBtn.classList.toggle('active', isYuki);
+    this.inputForm.classList.toggle('talking-to-yuki', isYuki);
+    this.inputEl.placeholder = isYuki ? theme.yukiPlaceholder : theme.npcPlaceholder;
   }
 
   public setServerStatus(online: boolean, detail?: string): void {
@@ -224,6 +270,7 @@ export class YukiChatUI {
 
   private clearRelayThemeClass(): void {
     this.panel.classList.remove('relay-mode');
+    this.inputForm.classList.remove('talking-to-yuki');
     if (this.activeRelayThemeClass) {
       this.panel.classList.remove(this.activeRelayThemeClass);
       this.activeRelayThemeClass = null;
@@ -248,6 +295,7 @@ export class YukiChatUI {
     this.historyToggleBtn.style.display = '';
     this.speechBox.classList.remove('hidden');
     this.relayFeed.classList.add('hidden');
+    this.targetToggleEl.classList.add('hidden');
     this.inputEl.placeholder = 'Say something to Yuki... (Enter to send, Esc to swim away)';
     this.sendBtn.textContent = 'Send';
 
@@ -276,9 +324,10 @@ export class YukiChatUI {
   }
 
   /**
-   * Open the unified two-stage whisper-relay panel for ANY character (Otto, DGX Spark, or future characters!).
-   * Visual styling, avatar, titles, and prompts come directly from `relay.theme` so all characters share
-   * 100% consistent mechanics & layout while keeping their own distinctive character accents!
+   * Open the unified character dialog for ANY world character (Otto, DGX Spark, or future characters!):
+   * - Defaults directly to talking to the character (no redundant Yuki repeat step!)
+   * - Includes a sleek `[Character | Yuki]` recipient toggle pill right next to the input (or press Tab)
+   *   so the player can also chat directly with Yuki anytime inside the same dialog!
    */
   public openRelay(relay: WhisperRelaySession): void {
     if (this.isOpen) return;
@@ -296,7 +345,7 @@ export class YukiChatUI {
 
     this.avatarEl.textContent = theme.avatarEmoji;
     this.nameEl.textContent = theme.panelTitle;
-    this.thoughtsTitleEl.textContent = "💭 Yuki's Seal Thoughts";
+    this.thoughtsTitleEl.textContent = theme.npcThoughtsTitle;
     this.historyToggleBtn.style.display = 'none';
     this.historyDrawer.classList.remove('open');
     this.showHistory = false;
@@ -306,8 +355,13 @@ export class YukiChatUI {
 
     this.speechBox.classList.add('hidden');
     this.relayFeed.classList.remove('hidden');
-    this.inputEl.placeholder = theme.placeholder;
-    this.sendBtn.textContent = 'Whisper';
+    this.targetToggleEl.classList.remove('hidden');
+    this.targetNpcBtn.textContent = `${theme.npcIcon} → ${theme.shortName}`;
+    this.targetNpcBtn.title = `Speak as Yuki directly to ${theme.shortName} (Tab to switch)`;
+    this.targetYukiBtn.textContent = '🦭 Yuki';
+    this.targetYukiBtn.title = `Chat privately with Yuki (${theme.shortName} doesn't hear you • Tab to switch)`;
+    this.sendBtn.textContent = 'Send';
+    this.setRelayTarget('npc');
 
     this.renderRelayFeed(true);
     this.callbacks.onOpenRelay(relay);
@@ -333,6 +387,7 @@ export class YukiChatUI {
     this.liveDraft = null;
     this.setStreaming(false);
     this.clearRelayThemeClass();
+    this.targetToggleEl.classList.add('hidden');
     this.panel.classList.remove('open');
     this.panel.setAttribute('aria-hidden', 'true');
     this.inputEl.blur();
@@ -342,10 +397,12 @@ export class YukiChatUI {
   public setStreaming(streaming: boolean, btnLabel?: string): void {
     this.isStreaming = streaming;
     this.sendBtn.disabled = streaming;
+    this.targetNpcBtn.disabled = streaming;
+    this.targetYukiBtn.disabled = streaming;
     if (streaming) {
       this.sendBtn.textContent = btnLabel || '...';
     } else {
-      this.sendBtn.textContent = this.mode === 'solo' ? 'Send' : 'Whisper';
+      this.sendBtn.textContent = 'Send';
     }
   }
 
@@ -390,64 +447,42 @@ export class YukiChatUI {
     }
   }
 
-  // === UNIFIED TWO-STAGE WHISPER RELAY UPDATES (OTTO, DGX SPARK, & ALL FUTURE CHARACTERS!) ===
+  // === UNIFIED CHARACTER DIALOG UPDATES (DIRECT TO OTTO/SPARK OR SIDE-CHAT WITH YUKI!) ===
 
-  public beginRelayYukiStage(): void {
+  public beginRelayTurn(target: RelayTarget): void {
     if (!this.activeRelay) return;
-    this.setStreaming(true, 'Yuki...');
+    const theme = this.activeRelay.theme;
     this.thoughtsBody.textContent = '';
     this.thoughtsBox.classList.add('hidden');
-    this.liveDraft = {
-      speaker: 'yuki',
-      speakerName: this.activeRelay.theme.yukiSpeakerLabel,
-      text: '',
-    };
-    this.renderRelayFeed(true);
-  }
-
-  public updateRelayYukiDelta(cleanText: string): void {
-    if (!this.activeRelay) return;
-    this.liveDraft = {
-      speaker: 'yuki',
-      speakerName: this.activeRelay.theme.yukiSpeakerLabel,
-      text: cleanText,
-    };
-    this.renderRelayFeed(false);
-  }
-
-  public finishRelayYukiStage(entry: RelayEntry): void {
-    this.liveDraft = null;
-    if (entry.thoughts) {
-      this.thoughtsBox.classList.remove('hidden');
-      this.thoughtsBody.textContent = entry.thoughts;
+    if (target === 'yuki') {
+      this.thoughtsTitleEl.textContent = "💭 Yuki's Seal Thoughts";
+      this.setStreaming(true, 'Yuki...');
+      this.liveDraft = { speaker: 'yuki', speakerName: 'Yuki', text: '' };
+    } else {
+      this.thoughtsTitleEl.textContent = theme.npcThoughtsTitle;
+      this.setStreaming(true, theme.npcStreamingBtnLabel);
+      this.liveDraft = { speaker: 'npc', speakerName: theme.npcSpeakerLabel, text: '' };
     }
     this.renderRelayFeed(true);
   }
 
-  public beginRelayNpcStage(): void {
-    if (!this.activeRelay) return;
-    this.setStreaming(true, this.activeRelay.theme.npcStreamingBtnLabel);
-    this.liveDraft = {
-      speaker: 'npc',
-      speakerName: this.activeRelay.theme.npcSpeakerLabel,
-      text: '',
-    };
-    this.renderRelayFeed(true);
-  }
-
-  public updateRelayNpcDelta(cleanText: string): void {
+  public updateRelayDelta(target: RelayTarget, cleanText: string): void {
     if (!this.activeRelay) return;
     this.liveDraft = {
-      speaker: 'npc',
-      speakerName: this.activeRelay.theme.npcSpeakerLabel,
+      speaker: target,
+      speakerName: target === 'yuki' ? 'Yuki' : this.activeRelay.theme.npcSpeakerLabel,
       text: cleanText,
     };
     this.renderRelayFeed(false);
   }
 
-  public finishRelayTurn(): void {
+  public finishRelayTurn(entry: RelayEntry): void {
     this.liveDraft = null;
     this.setStreaming(false);
+    if (entry.thoughts) {
+      this.thoughtsBox.classList.remove('hidden');
+      this.thoughtsBody.textContent = entry.thoughts;
+    }
     this.renderRelayFeed(true);
     if (this.isOpen) {
       this.inputEl.focus();
@@ -481,9 +516,13 @@ export class YukiChatUI {
 
     const parts: string[] = [];
     for (const entry of this.activeRelay.entries) {
-      if (entry.speaker === 'player_whisper') {
+      if (entry.speaker === 'yuki_to_npc') {
         parts.push(
-          `<div class="enc-msg enc-whisper"><span class="enc-speaker">🤫 ${this.escapeHtml(entry.speakerName)}:</span> <span class="enc-body">“${this.escapeHtml(entry.text)}”</span></div>`
+          `<div class="enc-msg enc-yuki"><div class="enc-speaker">🦭 ${this.escapeHtml(entry.speakerName)}</div><div class="enc-body">${this.escapeHtml(entry.text)}</div></div>`
+        );
+      } else if (entry.speaker === 'player_to_yuki') {
+        parts.push(
+          `<div class="enc-msg enc-player-yuki"><span class="enc-speaker">💬 ${this.escapeHtml(entry.speakerName)}:</span> <span class="enc-body">${this.escapeHtml(entry.text)}</span></div>`
         );
       } else if (entry.speaker === 'yuki') {
         parts.push(
@@ -500,9 +539,7 @@ export class YukiChatUI {
       const cls = this.liveDraft.speaker === 'yuki' ? 'enc-yuki' : 'enc-npc';
       const icon = this.liveDraft.speaker === 'yuki' ? '🦭' : theme.npcIcon;
       const waitingMsg =
-        this.liveDraft.speaker === 'yuki'
-          ? 'Yuki is putting it in her own words...'
-          : theme.npcWaitingLabel;
+        this.liveDraft.speaker === 'yuki' ? 'Yuki is listening...' : theme.npcWaitingLabel;
       const bodyHtml = this.liveDraft.text
         ? this.escapeHtml(this.liveDraft.text)
         : `<span class="chat-typing">${this.escapeHtml(waitingMsg)}</span>`;

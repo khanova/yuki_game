@@ -25,17 +25,18 @@ export class BinaryBlackHoleSolver {
   private readonly tmpMul = new THREE.Matrix3();
 
   constructor() {
-    // Compact stellar-mass pair: exact Peters 1964 inspiral takes ~1449 coord seconds (~24.1 min, ~2.4 min at 0.995c!)
-    const m1 = 1.25;
-    const m2 = 1.05;
+    // Outer Wilds-scaled stellar-mass binary pair: exact Peters 1964 inspiral takes ~1334 coord seconds
+    // (~22.2 min — matching Outer Wilds' iconic 22-minute cosmic cycle, or ~2.2 min at 0.995c!)
+    const m1 = 4.4;
+    const m2 = 3.7;
     const total = m1 + m2;
     const eta = (m1 * m2) / (total * total);
     const remnantMass = total * 0.952;
     const orbitNormal = new THREE.Vector3(0.24, 0.88, 0.41).normalize();
-    const initR = 72.0;
+    const initR = 228.0;
 
     this.state = {
-      center: new THREE.Vector3(235, -10, -90),
+      center: new THREE.Vector3(1650, -70, -750),
       m1,
       m2,
       totalMass: total,
@@ -50,7 +51,7 @@ export class BinaryBlackHoleSolver {
       phase: 'inspiral',
       merged: false,
       timeSinceMerger: 0,
-      cycleDuration: 18.0,
+      cycleDuration: 22.0,
       pos1: new THREE.Vector3(),
       pos2: new THREE.Vector3(),
       vel1: new THREE.Vector3(),
@@ -225,7 +226,7 @@ export class BinaryBlackHoleSolver {
     const dx = worldPos.x - b.center.x;
     const dy = worldPos.y - b.center.y;
     const dz = worldPos.z - b.center.z;
-    const dist = Math.max(18.0, Math.hypot(dx, dy, dz));
+    const dist = Math.max(70.0, Math.hypot(dx, dy, dz));
     const sample = this.sampleHistoryAt(coordTime - dist / C_LIGHT);
 
     const cosIota = (dx * b.orbitNormal.x + dy * b.orbitNormal.y + dz * b.orbitNormal.z) / dist;
@@ -252,13 +253,13 @@ export class BinaryBlackHoleSolver {
     const dy = worldPos.y - b.center.y;
     const dz = worldPos.z - b.center.z;
     const distRaw = Math.hypot(dx, dy, dz);
-    if (distRaw >= 260.0 || distRaw < 1e-4) {
+    if (distRaw >= 1100.0 || distRaw < 1e-4) {
       return outMat3.identity();
     }
 
-    const dist = Math.max(24.0, distRaw);
+    const dist = Math.max(90.0, distRaw);
     const sample = this.sampleHistoryAt(coordTime - dist / C_LIGHT);
-    const tFade = THREE.MathUtils.clamp((260.0 - distRaw) / (260.0 - 45.0), 0.0, 1.0);
+    const tFade = THREE.MathUtils.clamp((1100.0 - distRaw) / (1100.0 - 160.0), 0.0, 1.0);
     const distFade = tFade * tFade * (3.0 - 2.0 * tFade);
     const hScale = Math.min(0.11, (sample.gwAmp / dist) * 18.0) * distFade;
     if (hScale < 1e-6) {

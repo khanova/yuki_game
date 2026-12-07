@@ -116,11 +116,13 @@ export class WormholeCave {
   private sealMesh: THREE.Mesh;
 
   // Post-Quantum Lattice Cryptography Seal (ML-KEM-1024):
-  // Sealed until Yuki obtains the lattice decryption keys from DGX Spark in Spark Grotto!
+  // Sealed until Yuki discovers the sealed archway and obtains decryption keys from DGX Spark!
+  public sealDiscovered = false;
   public hasLatticeKey = false;
   public sealUnlocked = false;
   private sealDissolve = 0.0; // 0 = solid locked lattice barrier, 1 = fully dissolved open!
   private lockBounceCooldown = 0.0;
+  private onSealDiscovered: (() => void) | null = null;
   private onBlockedBySeal: (() => void) | null = null;
   private onSealUnlocked: (() => void) | null = null;
 
@@ -128,7 +130,12 @@ export class WormholeCave {
   private entranceBeaconLight: THREE.PointLight;
   private tunnelLight: THREE.PointLight;
 
-  constructor(callbacks?: { onBlockedBySeal?: () => void; onSealUnlocked?: () => void }) {
+  constructor(callbacks?: {
+    onSealDiscovered?: () => void;
+    onBlockedBySeal?: () => void;
+    onSealUnlocked?: () => void;
+  }) {
+    this.onSealDiscovered = callbacks?.onSealDiscovered ?? null;
     this.onBlockedBySeal = callbacks?.onBlockedBySeal ?? null;
     this.onSealUnlocked = callbacks?.onSealUnlocked ?? null;
     this.group.position.set(WORMHOLE_CAVE_X, 0, WORMHOLE_CAVE_Z);
@@ -267,6 +274,7 @@ export class WormholeCave {
   }
 
   public grantLatticeKeys(instantOpen = false): void {
+    this.sealDiscovered = true;
     this.hasLatticeKey = true;
     this.sealMat.uniforms.uHasKey.value = 1.0;
     if (instantOpen) {
@@ -276,6 +284,12 @@ export class WormholeCave {
       this.sealMesh.visible = false;
       this.entranceBeaconLight.color.set('#58e8ff');
     }
+  }
+
+  public markSealDiscovered(): void {
+    if (this.sealDiscovered) return;
+    this.sealDiscovered = true;
+    this.onSealDiscovered?.();
   }
 
   private createMorrisThornePortalMaterial(): THREE.ShaderMaterial {
@@ -870,6 +884,13 @@ export class WormholeCave {
   public update(dt: number, time: number, physics: RelativisticPhysicsEngine, yukiPos?: THREE.Vector3): void {
     this.lockBounceCooldown = Math.max(0, this.lockBounceCooldown - dt);
 
+    // Trigger natural discovery when Yuki swims close enough to inspect the glowing sealed archway!
+    if (!this.sealDiscovered && !this.sealUnlocked && yukiPos) {
+      if (yukiPos.distanceTo(this.tunnelMouthWorldPos) < 12.5) {
+        this.markSealDiscovered();
+      }
+    }
+
     // If Yuki carries DGX Spark's ML-KEM Lattice Crypto Keys and approaches the archway, verify & dissolve the seal!
     if (this.hasLatticeKey && !this.sealUnlocked && yukiPos) {
       if (yukiPos.distanceTo(this.tunnelMouthWorldPos) < 16.5) {
@@ -1019,7 +1040,11 @@ export class WormholeCave {
         vel.z += wnz * 2.2;
         if (this.lockBounceCooldown <= 0) {
           this.lockBounceCooldown = 3.2;
-          this.onBlockedBySeal?.();
+          const wasNew = !this.sealDiscovered;
+          this.markSealDiscovered();
+          if (!wasNew) {
+            this.onBlockedBySeal?.();
+          }
         }
       }
     }

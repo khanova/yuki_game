@@ -34,12 +34,12 @@ const SPACE_MAIN_GLSL = /* glsl */ `
 // ============================================================================
 
 float lensPairAhead(float tFront, float tBack) {
-  return smoothstep(0.0, 40.0, tFront) * smoothstep(95.0, 160.0, tBack - tFront);
+  return smoothstep(0.0, 150.0, tFront) * smoothstep(380.0, 680.0, tBack - tFront);
 }
 
 /**
  * Apply C1-continuous weak-field thin-lens step for a lens that did not run strong-field RK4,
- * smoothly blending foreground deflection (when >= 160u ahead of another lens) with deferred
+ * smoothly blending foreground deflection (when >= 680u ahead of another lens) with deferred
  * post-loop remainder (eliminating tA == tB swap seams across all 4*pi directions).
  */
 void applyWeakLensStep(
@@ -51,15 +51,19 @@ void applyWeakLensStep(
   float tSelf,
   float tOtherA,
   float tOtherB,
+  float tStarsMax,
   float priorStrongW,
   inout vec3 ro,
   inout vec3 rd,
   inout vec3 remWeakDefl
 ) {
-  float fAhead = max(lensPairAhead(tSelf, tOtherA), lensPairAhead(tSelf, tOtherB));
+  float fAhead = max(
+    max(lensPairAhead(tSelf, tOtherA), lensPairAhead(tSelf, tOtherB)),
+    lensPairAhead(tSelf, tStarsMax)
+  );
   float fBehind = max(
     priorStrongW,
-    max(smoothstep(95.0, 160.0, tSelf - tOtherA), smoothstep(95.0, 160.0, tSelf - tOtherB))
+    max(smoothstep(380.0, 680.0, tSelf - tOtherA), smoothstep(380.0, 680.0, tSelf - tOtherB))
   );
   rd = safeNormalize(preRd + dWeak * fAhead, preRd);
   ro = pPiv - rd * tPiv;
@@ -113,6 +117,7 @@ void main() {
   if (ts0 > 0.0) tStars = min(tStars, ts0);
   if (ts1 > 0.0) tStars = min(tStars, ts1);
   if (ts2 > 0.0) tStars = min(tStars, ts2);
+  float tStarsMax = max(max(ts0, ts1), ts2);
 
   int order[4];
   float dists[4];
@@ -171,11 +176,11 @@ void main() {
           priorStrongW = max(priorStrongW, w);
         } else {
           vec3 dWhCam = mtWeakSegmentDeflect(uCamPos, rdInitial, uWhCenter, uWhThroat, false, vec3(0.0));
-          applyWeakLensStep(preRd, pPiv, tPiv, dWhWeak, dWhCam, tWhProj, tKerrProj, tBbhProj, priorStrongW, ro, rd, remWeakDefl);
+          applyWeakLensStep(preRd, pPiv, tPiv, dWhWeak, dWhCam, tWhProj, tKerrProj, tBbhProj, tStarsMax, priorStrongW, ro, rd, remWeakDefl);
         }
       } else {
         vec3 dWhCam = mtWeakSegmentDeflect(uCamPos, rdInitial, uWhCenter, uWhThroat, false, vec3(0.0));
-        applyWeakLensStep(preRd, pPiv, tPiv, dWhWeak, dWhCam, tWhProj, tKerrProj, tBbhProj, priorStrongW, ro, rd, remWeakDefl);
+        applyWeakLensStep(preRd, pPiv, tPiv, dWhWeak, dWhCam, tWhProj, tKerrProj, tBbhProj, tStarsMax, priorStrongW, ro, rd, remWeakDefl);
       }
     } else if (id == 1) {
       vec3 preRo = ro;
@@ -246,7 +251,7 @@ void main() {
             priorStrongW = max(priorStrongW, w);
           } else {
             vec3 dKerrCam = weakFieldSegmentDeflect(uCamPos, rdInitial, uKerrCenter, uKerrM, false, vec3(0.0));
-            applyWeakLensStep(preRd, pPiv, tPiv, dKerrWeak, dKerrCam, tKerrProj, tBbhProj, tWhProj, priorStrongW, ro, rd, remWeakDefl);
+            applyWeakLensStep(preRd, pPiv, tPiv, dKerrWeak, dKerrCam, tKerrProj, tBbhProj, tWhProj, tStarsMax, priorStrongW, ro, rd, remWeakDefl);
           }
         }
       }
@@ -320,7 +325,7 @@ void main() {
             priorStrongW = max(priorStrongW, w);
           } else {
             vec3 dBbhCam = weakFieldSegmentDeflect(uCamPos, rdInitial, uBbhCenter, Mbbh, false, vec3(0.0));
-            applyWeakLensStep(preRd, pPiv, tPiv, dBbhWeak, dBbhCam, tBbhProj, tKerrProj, tWhProj, priorStrongW, ro, rd, remWeakDefl);
+            applyWeakLensStep(preRd, pPiv, tPiv, dBbhWeak, dBbhCam, tBbhProj, tKerrProj, tWhProj, tStarsMax, priorStrongW, ro, rd, remWeakDefl);
           }
         }
       }
@@ -360,11 +365,11 @@ void main() {
       // 6A. Near-source wave-zone Book & Flanagan (2011) astrometric TT quadrupole lensing along the passing ray
       vec3 toBbh = uBbhCenter - uCamPos;
       float tpBbh = max(0.0, dot(toBbh, rd));
-      vec3 wavePt = uCamPos + rd * min(tpBbh, 260.0);
+      vec3 wavePt = uCamPos + rd * min(tpBbh, 1100.0);
       vec3 rBbh = wavePt - uBbhCenter;
       float rDistRaw = length(rBbh);
-      float rDist = max(rDistRaw, 26.0);
-      float distFade = smoothstep(18.0, 48.0, rDistRaw) * smoothstep(260.0, 56.0, rDistRaw);
+      float rDist = max(rDistRaw, 95.0);
+      float distFade = smoothstep(65.0, 175.0, rDistRaw) * smoothstep(1100.0, 220.0, rDistRaw);
       vec3 deflWaveLoc = vec3(0.0);
       if (distFade > 1e-4) {
         vec3 kWaveLoc = safeNormalize(uBbhBasis * rBbh, vec3(0.0, 1.0, 0.0));
@@ -377,9 +382,9 @@ void main() {
       // 6B. Observer-location Book & Flanagan (2011) TT quadrupole sky shear for waves washing over Yuki's camera
       vec3 rObsBbh = uCamPos - uBbhCenter;
       float rObsRaw = length(rObsBbh);
-      float obsFade = smoothstep(260.0, 40.0, rObsRaw);
+      float obsFade = smoothstep(1100.0, 150.0, rObsRaw);
       if (obsFade > 1e-4 && rObsRaw > 1.0) {
-        float rObsSafe = max(rObsRaw, 28.0);
+        float rObsSafe = max(rObsRaw, 100.0);
         vec3 kObsLoc = safeNormalize(uBbhBasis * rObsBbh, vec3(0.0, 1.0, 0.0));
         float phase2Obs = uBbhPhase * 2.0 - uBbhGwOmega * (rObsSafe / uCLight);
         float hObs = clamp((uBbhGwAmp / rObsSafe) * 18.0, 0.0, 0.11) * obsFade;
@@ -453,23 +458,23 @@ export function createRelativisticSpaceMaterial(): THREE.ShaderMaterial {
       uBeta: { value: new THREE.Vector3() },
       uGamma: { value: 1.0 },
       uObsAlpha: { value: 1.0 },
-      uCLight: { value: 120.0 },
+      uCLight: { value: 300.0 },
 
-      uKerrCenter: { value: new THREE.Vector3(0, 10, -245) },
-      uKerrM: { value: 6.5 },
-      uKerrA: { value: 6.24 },
-      uKerrRHorizon: { value: 8.32 },
-      uKerrRIsco: { value: 11.96 },
-      uKerrDiskOuter: { value: 54.0 },
+      uKerrCenter: { value: new THREE.Vector3(0, 50, -1450) },
+      uKerrM: { value: 26.0 },
+      uKerrA: { value: 24.96 },
+      uKerrRHorizon: { value: 33.28 },
+      uKerrRIsco: { value: 47.92 },
+      uKerrDiskOuter: { value: 220.0 },
       uKerrBasis: { value: new THREE.Matrix3() },
 
-      uBbhCenter: { value: new THREE.Vector3(235, -10, -90) },
-      uBbhPos1: { value: new THREE.Vector3(200, -10, -90) },
-      uBbhPos2: { value: new THREE.Vector3(270, -10, -90) },
+      uBbhCenter: { value: new THREE.Vector3(1650, -70, -750) },
+      uBbhPos1: { value: new THREE.Vector3(1540, -70, -750) },
+      uBbhPos2: { value: new THREE.Vector3(1760, -70, -750) },
       uBbhVel1: { value: new THREE.Vector3() },
       uBbhVel2: { value: new THREE.Vector3() },
-      uBbhM1: { value: 1.25 },
-      uBbhM2: { value: 1.05 },
+      uBbhM1: { value: 4.4 },
+      uBbhM2: { value: 3.7 },
       uBbhMerged: { value: 0.0 },
       uBbhQnmDeform: { value: 0.0 },
       uBbhPhase: { value: 0.0 },
@@ -477,34 +482,34 @@ export function createRelativisticSpaceMaterial(): THREE.ShaderMaterial {
       uBbhGwOmega: { value: 1.0 },
       uBbhBasis: { value: new THREE.Matrix3() },
 
-      uStarPos0: { value: new THREE.Vector3(-235, 16, -42) },
-      uStarPos1: { value: new THREE.Vector3(-235, 16, -42) },
-      uStarPos2: { value: new THREE.Vector3(-235, 16, -42) },
+      uStarPos0: { value: new THREE.Vector3(-3600, 140, -550) },
+      uStarPos1: { value: new THREE.Vector3(-3600, 140, -550) },
+      uStarPos2: { value: new THREE.Vector3(-3600, 140, -550) },
       uStarVel0: { value: new THREE.Vector3() },
       uStarVel1: { value: new THREE.Vector3() },
       uStarVel2: { value: new THREE.Vector3() },
-      uStarRadii: { value: new THREE.Vector3(10.6, 8.2, 11.4) },
-      uStarTemps: { value: new THREE.Vector3(16500, 5800, 3500) },
-      uStarMasses: { value: new THREE.Vector3(0.44, 0.30, 0.24) },
+      uStarRadii: { value: new THREE.Vector3(110.0, 82.0, 135.0) },
+      uStarTemps: { value: new THREE.Vector3(21000, 5200, 2800) },
+      uStarMasses: { value: new THREE.Vector3(2.6, 1.8, 1.4) },
 
-      uWhCenter: { value: new THREE.Vector3(0, 0, 48) },
-      uWhThroat: { value: 6.0 },
-      uWhBound: { value: 22.0 },
+      uWhCenter: { value: new THREE.Vector3(0, 0, 88) },
+      uWhThroat: { value: 8.0 },
+      uWhBound: { value: 32.0 },
 
-      uZima1Pos: { value: new THREE.Vector3(32, 14, -396) },
+      uZima1Pos: { value: new THREE.Vector3(120, 65, -2060) },
       uZima1Vel: { value: new THREE.Vector3() },
       uZima1Normal: { value: new THREE.Vector3(0, 0, 1) },
       uZima1Right: { value: new THREE.Vector3(1, 0, 0) },
       uZima1Up: { value: new THREE.Vector3(0, 1, 0) },
-      uZima1Half: { value: 48.0 },
+      uZima1Half: { value: 110.0 },
       uZima1Tau: { value: 0.0 },
 
-      uZima2Pos: { value: new THREE.Vector3(302, -30, -147) },
+      uZima2Pos: { value: new THREE.Vector3(1900, -140, -960) },
       uZima2Vel: { value: new THREE.Vector3() },
       uZima2Normal: { value: new THREE.Vector3(-0.74, 0.24, 0.63) },
       uZima2Right: { value: new THREE.Vector3(1, 0, 0) },
       uZima2Up: { value: new THREE.Vector3(0, 1, 0) },
-      uZima2Half: { value: 40.0 },
+      uZima2Half: { value: 95.0 },
       uZima2Tau: { value: 0.0 },
 
       uPingOrigin: { value: new THREE.Vector3() },

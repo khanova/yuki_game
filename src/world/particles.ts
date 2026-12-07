@@ -321,4 +321,8 @@ export class OceanParticles {
       mat.opacity = Math.sin(u * Math.PI) * 0.75 * (1.0 - u * 0.5);
     }
   }
+
+  public setLowPowerMode(enabled: boolean): void {
+    this.planktonPoints.geometry.setDrawRange(0, enabled ? 650 : 1150);
+  }
 }

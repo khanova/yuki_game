@@ -11,6 +11,7 @@ import { YukiChatSession } from './yukiChat';
 import { WhisperRelaySession } from './whisperRelay';
 import { RelativisticPhysicsEngine, ObserverRelativityMetrics } from '../space/relativityPhysics';
 import { buildSpaceChatContext } from '../space/spaceChatContext';
+import { shouldGrantSparkKeys, stripSparkActionTags } from './sparkChat';
 
 export interface GameChatCoordinatorDeps {
   hudRoot: HTMLElement;
@@ -87,14 +88,19 @@ export function createGameChatUI(deps: GameChatCoordinatorDeps): YukiChatUI {
         const pose = sparkCave.computeChatPose();
         yuki.enterObjectChat(pose.yukiAnchorPos, pose.yukiTargetYaw, pose.camPos, pose.camTarget);
         sparkCave.setActivity('idle');
-        if (!wormholeCave.hasLatticeKey) {
-          wormholeCave.grantLatticeKeys(false);
-          audio.playLatticeKeyGranted();
+        if (wormholeCave.sealDiscovered && !wormholeCave.hasLatticeKey) {
           hud.showSealEchoToast(
-            '🔑 DGX Spark gave you ML-KEM-1024 Lattice Crypto Keys! Wormhole Cave located east-southeast across the lagoon (↓7.5m arch).'
+            '⚡ You met DGX Spark — ask Spark for the ML-KEM-1024 decryption keys to unlock the Wormhole Cave!'
           );
           yuki.recordEvent(
-            'DGX Spark just generated ML-KEM-1024 post-quantum lattice cryptography keys for you and told you the secret Relativity Wormhole Cave is directly east-southeast across the Central Lagoon at 7.5m depth!'
+            'You surfaced inside Spark Grotto to talk to DGX Spark! Ask Spark for the ML-KEM-1024 decryption keys for the sealed barrier you discovered.'
+          );
+        } else if (!wormholeCave.sealDiscovered) {
+          hud.showSealEchoToast(
+            '⚡ You met DGX Spark! Explore the sealed sea-cave across the lagoon (east-southeast, ↓7.5m) first, then ask Spark for the keys.'
+          );
+          yuki.recordEvent(
+            'You surfaced inside the secret Spark Grotto cave to chat with the dry champagne-gold DGX Spark!'
           );
         } else {
           yuki.recordEvent(
@@ -191,7 +197,7 @@ export function createGameChatUI(deps: GameChatCoordinatorDeps): YukiChatUI {
         customSpaceContext
       );
     },
-    onSendRelayWhisper: (relay, whisperText) => {
+    onSendRelayMessage: (relay, target, text) => {
       const yuki = getYuki();
       const otto = getOtto();
       const marineLife = getMarineLife();
@@ -242,11 +248,11 @@ export function createGameChatUI(deps: GameChatCoordinatorDeps): YukiChatUI {
             ]),
       ];
 
-      let yukiStartedSpeaking = false;
-      let npcStartedSpeaking = false;
+      let startedSpeaking = false;
 
-      void relay.sendWhisperToYuki(
-        whisperText,
+      void relay.sendMessage(
+        target,
+        text,
         chatSession.thinkingMode,
         {
           yukiPos: yuki.position,
@@ -259,51 +265,66 @@ export function createGameChatUI(deps: GameChatCoordinatorDeps): YukiChatUI {
           npcOtherCharacters,
         },
         {
-          onYukiStart: () => {
-            chatUI.beginRelayYukiStage();
-            yuki.setChatActivity('thinking', 'curious');
-            if (isOtto) otto.setConversationActivity('listening', 'curious');
-            if (isSpark) sparkCave.setActivity('idle');
+          onStart: (speakerTarget) => {
+            chatUI.beginRelayTurn(speakerTarget);
+            if (speakerTarget === 'yuki') {
+              yuki.setChatActivity('thinking', 'curious');
+              if (isOtto) otto.setConversationActivity('idle', 'neutral');
+              if (isSpark) sparkCave.setActivity('idle');
+            } else {
+              // Yuki just spoke directly to Otto/Spark — play a quick bark & switch Yuki to listening!
+              audio.playSealBark();
+              yuki.setChatActivity('listening', 'curious');
+              if (isOtto) otto.setConversationActivity('listening', 'curious');
+              if (isSpark) sparkCave.setActivity('thinking');
+            }
           },
-          onYukiThoughtDelta: (thoughts) => {
+          onThoughtDelta: (_speakerTarget, thoughts) => {
             chatUI.updateThoughts(thoughts);
           },
-          onYukiDelta: (cleanText, mood) => {
-            if (!yukiStartedSpeaking && cleanText.trim().length > 0) {
-              yukiStartedSpeaking = true;
-              audio.playSealBark();
-            }
-            yuki.setChatActivity('speaking', mood);
-            if (isOtto) otto.setConversationActivity('listening', 'curious');
-            if (isSpark) sparkCave.setActivity('idle');
-            chatUI.updateRelayYukiDelta(cleanText);
-          },
-          onYukiDone: (entry) => {
-            yuki.setChatActivity('listening', 'curious');
-            chatUI.finishRelayYukiStage(entry);
-          },
-          onNpcStart: () => {
-            chatUI.beginRelayNpcStage();
-            yuki.setChatActivity('listening', 'curious');
-            if (isOtto) otto.setConversationActivity('listening', 'curious');
-            if (isSpark) sparkCave.setActivity('thinking');
-          },
-          onNpcDelta: (cleanText, mood) => {
-            if (!npcStartedSpeaking && cleanText.trim().length > 0) {
-              npcStartedSpeaking = true;
-              if (isOtto) audio.playSealBark();
+          onDelta: (speakerTarget, cleanText, mood) => {
+            const displayDelta = isSpark && speakerTarget === 'npc' ? stripSparkActionTags(cleanText) : cleanText;
+            if (!startedSpeaking && displayDelta.trim().length > 0) {
+              startedSpeaking = true;
+              if (speakerTarget === 'yuki') audio.playSealBark();
+              else if (isOtto) audio.playSealBark();
               else if (isSpark) audio.playSparkChime();
             }
-            yuki.setChatActivity('listening', mood);
-            if (isOtto) otto.setConversationActivity('speaking', mood);
-            if (isSpark) sparkCave.setActivity('speaking');
-            chatUI.updateRelayNpcDelta(cleanText);
+            if (speakerTarget === 'yuki') {
+              yuki.setChatActivity('speaking', mood);
+            } else {
+              yuki.setChatActivity('listening', mood);
+              if (isOtto) otto.setConversationActivity('speaking', mood);
+              if (isSpark) sparkCave.setActivity('speaking');
+            }
+            chatUI.updateRelayDelta(speakerTarget, displayDelta);
           },
-          onNpcDone: (_entry) => {
+          onDone: (speakerTarget, entry) => {
             yuki.setChatActivity('idle', 'happy');
             if (isOtto) otto.setConversationActivity('idle', 'happy');
             if (isSpark) sparkCave.setActivity('idle');
-            chatUI.finishRelayTurn();
+
+            if (isSpark && speakerTarget === 'npc') {
+              const rawReply = entry.text;
+              entry.text = stripSparkActionTags(rawReply) || '*tiny LED blinks warmly*';
+              if (
+                !wormholeCave.hasLatticeKey &&
+                shouldGrantSparkKeys(text, rawReply, wormholeCave.sealDiscovered)
+              ) {
+                wormholeCave.grantLatticeKeys(false);
+                sparkCave.setSignalBeaconActive(false);
+                audio.playLatticeKeyGranted();
+                hud.showSealEchoToast(
+                  '🔑 DGX Spark synthesized your ML-KEM-1024 Keys! Return east-southeast across the lagoon (↓7.5m arch) to unlock the Wormhole!',
+                  true
+                );
+                yuki.recordEvent(
+                  'You asked DGX Spark for help and Spark synthesized ML-KEM-1024 post-quantum lattice cryptography keys to unlock the Relativity Wormhole Cave!'
+                );
+              }
+            }
+
+            chatUI.finishRelayTurn(entry);
           },
           onError: (errMsg) => {
             yuki.setChatActivity('idle', 'neutral');
